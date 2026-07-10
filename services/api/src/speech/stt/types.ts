@@ -11,6 +11,8 @@ export interface SttWriteMeta {
   /** Base64 PCM s16le (already validated by SpeechSession). */
   dataBase64: string;
   pcm: Buffer;
+  /** 0..1 RMS for energy-aware mocks / VAD-light vendors. */
+  rms?: number;
 }
 
 export interface SttPartial {
