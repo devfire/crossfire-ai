@@ -1,8 +1,10 @@
 import type { FastifyInstance } from "fastify";
+import type { WebSocket } from "ws";
 import {
   WS_PROTOCOL_VERSION,
   type ClientMessage,
   type RoundActionName,
+  type RoundState,
 } from "@crossfire/contracts";
 import {
   debateEngine,
@@ -10,6 +12,14 @@ import {
   RoundNotFoundError,
 } from "../debate/engine.js";
 import { SpeechIngestError, SpeechSession } from "../speech/session.js";
+import {
+  claimMic,
+  commitRoundSpeech,
+  isMicOwner,
+  registerSpeechSession,
+  releaseMic,
+  setPhaseForRound,
+} from "../speech/roundSpeech.js";
 import { activeSttProviderId } from "../speech/stt/index.js";
 import { liveHub } from "../ws/hub.js";
 
@@ -26,6 +36,10 @@ const ROUND_ACTIONS = new Set<RoundActionName>([
 
 function isRoundAction(name: string): name is RoundActionName {
   return ROUND_ACTIONS.has(name as RoundActionName);
+}
+
+function audioAllowedFor(state: RoundState): boolean {
+  return state.status === "live" && state.phaseId !== null;
 }
 
 export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
@@ -61,41 +75,46 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
 
       // Speech is per-connection (mic owner path). Transcripts it produces are
       // room-broadcast so coach + projector share the same stream + seq.
-      const speech = new SpeechSession({
-        onPartial: (text, tMs) => {
-          liveHub.broadcastRoom(roundId, {
-            type: "transcript.partial",
-            eventSeq: 0,
-            text,
-            t: tMs,
-          });
-        },
-        onFinal: (utterance) => {
-          liveHub.broadcastRoom(roundId, {
-            type: "transcript.final",
-            eventSeq: 0,
-            utterance,
-          });
-        },
-        onError: (code, message) => {
-          liveHub.sendLocal(socket, roundId, {
-            type: "error",
-            code,
-            message,
-          });
-        },
-      });
-
+      // STT opens lazily on first audio — projector tabs cost no vendor sockets.
+      let bootState: RoundState | null = null;
       try {
-        speech.setPhaseId(debateEngine.get(roundId).phaseId);
+        bootState = debateEngine.get(roundId);
       } catch {
         /* ignored */
       }
 
-      const unsubscribe = liveHub.subscribe(roundId, socket);
+      const speech = new SpeechSession(
+        {
+          onPartial: (text, tMs) => {
+            liveHub.broadcastRoom(roundId, {
+              type: "transcript.partial",
+              eventSeq: 0,
+              text,
+              t: tMs,
+            });
+          },
+          onFinal: (utterance) => {
+            liveHub.broadcastRoom(roundId, {
+              type: "transcript.final",
+              eventSeq: 0,
+              utterance,
+            });
+          },
+          onError: (code, message) => {
+            liveHub.sendLocal(socket, roundId, {
+              type: "error",
+              code,
+              message,
+            });
+          },
+        },
+        { allowAudio: bootState ? audioAllowedFor(bootState) : false },
+      );
 
-      // Bootstrap happens on client `hello` so lastEventSeq resume is honored
-      // and we never burn room seq on private join heartbeats/snapshots.
+      if (bootState) speech.setPhaseId(bootState.phaseId);
+
+      const unregisterSpeech = registerSpeechSession(roundId, speech);
+      const unsubscribe = liveHub.subscribe(roundId, socket);
 
       socket.on("message", (raw) => {
         let msg: ClientMessage;
@@ -137,7 +156,9 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
       });
 
       socket.on("close", () => {
+        releaseMic(roundId, socket);
         speech.close();
+        unregisterSpeech();
         unsubscribe();
       });
     },
@@ -147,11 +168,20 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
 function handleClientMessage(
   roundId: string,
   msg: ClientMessage,
-  socket: import("ws").WebSocket,
+  socket: WebSocket,
   speech: SpeechSession,
 ): void {
   switch (msg.type) {
     case "hello": {
+      if (msg.protocolVersion !== WS_PROTOCOL_VERSION) {
+        liveHub.sendLocal(socket, roundId, {
+          type: "error",
+          code: "BAD_PROTOCOL",
+          message: `Unsupported protocolVersion ${String(msg.protocolVersion)}; server is ${WS_PROTOCOL_VERSION}`,
+        });
+        return;
+      }
+
       // Connection-local handshake — no room seq consumption.
       liveHub.sendLocal(socket, roundId, {
         type: "hello.ok",
@@ -167,6 +197,7 @@ function handleClientMessage(
       // does not invent a hole in the coach tab's room sequence.
       const state = debateEngine.get(roundId);
       speech.setPhaseId(state.phaseId);
+      speech.allowAudio(audioAllowedFor(state));
       liveHub.sendLocal(socket, roundId, {
         type: "round.snapshot",
         state,
@@ -193,6 +224,7 @@ function handleClientMessage(
       }
       if (msg.name === "clock_sync_request") {
         // Room event: multi-view stays aligned with a shared seq.
+        // Not stored in replay history (see LiveHub.REPLAYABLE).
         const state = debateEngine.get(roundId);
         liveHub.broadcastRoom(roundId, {
           type: "clock.tick",
@@ -214,13 +246,15 @@ function handleClientMessage(
 
       if (msg.name === "end_speech" || msg.name === "complete_round") {
         speech.commitTranscript();
+        commitRoundSpeech(roundId);
       }
 
       const round = debateEngine.apply(roundId, msg.name, {
         side: "side" in msg ? msg.side : undefined,
         ms: "ms" in msg ? msg.ms : undefined,
       });
-      speech.setPhaseId(round.phaseId);
+      setPhaseForRound(roundId, round.phaseId);
+      speech.allowAudio(audioAllowedFor(round));
       // State mutations are room-shared (all tabs see same advance order).
       liveHub.snapshot(roundId, round);
       break;
@@ -228,6 +262,19 @@ function handleClientMessage(
 
     case "audio.chunk":
     case "audio.mark": {
+      // First-writer mic lock: only one socket may stream audio per round.
+      if (msg.type === "audio.chunk" || msg.event === "speech_start" || msg.event === "ptt_down") {
+        if (!isMicOwner(roundId, socket) && !claimMic(roundId, socket)) {
+          liveHub.sendLocal(socket, roundId, {
+            type: "error",
+            code: "MIC_TAKEN",
+            message:
+              "Another client already owns the microphone for this round",
+          });
+          return;
+        }
+      }
+
       const result = speech.handle(msg);
       if (result.shouldAck) {
         // Strictly connection-local — must not advance room eventSeq.

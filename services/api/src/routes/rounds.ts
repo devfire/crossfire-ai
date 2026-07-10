@@ -7,6 +7,10 @@ import {
   IllegalActionError,
   RoundNotFoundError,
 } from "../debate/engine.js";
+import {
+  commitRoundSpeech,
+  setPhaseForRound,
+} from "../speech/roundSpeech.js";
 import { activeSttProviderId } from "../speech/stt/index.js";
 import { liveHub } from "../ws/hub.js";
 
@@ -92,10 +96,19 @@ export async function registerRoundRoutes(app: FastifyInstance): Promise<void> {
         });
       }
       try {
+        // Keep REST as a backup write path for tools/tests, but mirror the live
+        // side effects: commit STT on end/complete and refresh speech phase.
+        if (
+          parsed.data.name === "end_speech" ||
+          parsed.data.name === "complete_round"
+        ) {
+          commitRoundSpeech(req.params.id);
+        }
         const round = debateEngine.apply(req.params.id, parsed.data.name, {
           side: parsed.data.side,
           ms: parsed.data.ms,
         });
+        setPhaseForRound(req.params.id, round.phaseId);
         liveHub.snapshot(req.params.id, round);
         return { round };
       } catch (e) {

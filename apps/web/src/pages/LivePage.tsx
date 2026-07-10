@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import type { RoundState, ServerMessage } from "@crossfire/contracts";
+import type {
+  ClientMessage,
+  RoundActionName,
+  RoundState,
+  ServerMessage,
+  Side,
+} from "@crossfire/contracts";
 import { getFormat } from "@crossfire/contracts";
-import { postAction } from "../api/client";
 import { LiveRoundSocket } from "../api/live";
 import { useMicStream } from "../hooks/useMicStream";
 import { formatMs } from "../lib/time";
@@ -22,6 +27,32 @@ function LevelMeter({ value, label }: { value: number; label: string }) {
   );
 }
 
+/**
+ * Interpolate remaining speech ms from the last authoritative server sample
+ * so the UI doesn't stair-step at 1Hz between clock.tick messages.
+ */
+function useInterpolatedMs(
+  remaining: number | null,
+  running: boolean,
+  serverTimeMs: number | null,
+): number | null {
+  const [display, setDisplay] = useState(remaining);
+
+  useEffect(() => {
+    setDisplay(remaining);
+    if (!running || remaining === null || serverTimeMs === null) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      const elapsed = Date.now() - serverTimeMs;
+      setDisplay(Math.max(0, remaining - elapsed));
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [remaining, running, serverTimeMs]);
+
+  return display;
+}
+
 export function LivePage() {
   const { id = "" } = useParams();
   const [state, setState] = useState<RoundState | null>(null);
@@ -31,13 +62,18 @@ export function LivePage() {
   const [finals, setFinals] = useState<{ id: string; text: string }[]>([]);
   const [flags, setFlags] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [speechDisplayMs, setSpeechDisplayMs] = useState<number | null>(null);
 
   const mic = useMicStream(socket);
   const applyAckRef = useRef(mic.applyServerAck);
   const stopMicRef = useRef(mic.stop);
   applyAckRef.current = mic.applyServerAck;
   stopMicRef.current = mic.stop;
+
+  const speechDisplayMs = useInterpolatedMs(
+    state?.clock.speechMsRemaining ?? null,
+    Boolean(state?.clock.running && state?.status === "live"),
+    state?.clock.serverTimeMs ?? null,
+  );
 
   useEffect(() => {
     if (!id) return;
@@ -51,15 +87,18 @@ export function LivePage() {
             "Live socket offline after repeated reconnect attempts — restart the API, then click Reconnect.",
           );
         }
+        // Pause mic upload path metadata when dropping offline mid-stream
+        // (socket.send no-ops while reconnecting; avoid confusing meters).
+        if (s === "reconnecting" || s === "offline") {
+          /* keep hardware open; chunks dropped until isOpen */
+        }
       },
       onMessage: (msg: ServerMessage) => {
         switch (msg.type) {
           case "round.snapshot":
             setState(msg.state);
-            setSpeechDisplayMs(msg.state.clock.speechMsRemaining);
             break;
           case "clock.tick":
-            setSpeechDisplayMs(msg.speechMsRemaining);
             setState((prev) =>
               prev
                 ? {
@@ -116,25 +155,37 @@ export function LivePage() {
     };
   }, [id]);
 
+  // If round leaves live, stop the mic so we don't hammer AUDIO_NOT_ALLOWED.
+  useEffect(() => {
+    if (!state) return;
+    const ok = state.status === "live" && state.phaseId !== null;
+    if (!ok && (mic.state.status === "live" || mic.state.status === "muted")) {
+      mic.stop();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only react on status/phase
+  }, [state?.status, state?.phaseId]);
+
   const phaseLabel = useMemo(() => {
     if (!state || state.phaseId === null) return "Not started";
     const format = getFormat(state.format);
     return format.phases[state.phaseIndex]?.label ?? state.phaseId;
   }, [state]);
 
-  async function act(
-    name: Parameters<typeof postAction>[1],
-    opts?: Parameters<typeof postAction>[2],
+  /** Single write path: all controls go over WS intent so STT commit + snapshot stay atomic. */
+  function act(
+    name: RoundActionName,
+    opts: { side?: Side; ms?: number } = {},
   ) {
-    if (!id) return;
-    setError(null);
-    try {
-      const round = await postAction(id, name, opts);
-      setState(round);
-      setSpeechDisplayMs(round.clock.speechMsRemaining);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    if (!id || !socket?.isOpen) {
+      setError("Live socket not connected");
+      return;
     }
+    setError(null);
+    const msg: ClientMessage =
+      name === "use_prep"
+        ? { type: "intent", name, side: opts.side, ms: opts.ms }
+        : { type: "intent", name };
+    socket.send(msg);
   }
 
   if (!id) {
@@ -143,6 +194,14 @@ export function LivePage() {
 
   const micLive = mic.state.status === "live";
   const micMuted = mic.state.status === "muted";
+  const canMic =
+    conn === "live" &&
+    state?.status === "live" &&
+    state.phaseId !== null;
+  const canPrep =
+    state != null && (state.status === "live" || state.status === "paused");
+  const canComplete =
+    state != null && state.status !== "completed" && state.status !== "setup";
 
   return (
     <div className="stack">
@@ -162,7 +221,11 @@ export function LivePage() {
           {conn}
         </span>
         {conn === "offline" && (
-          <button type="button" className="linkish" onClick={() => socket?.reconnect()}>
+          <button
+            type="button"
+            className="linkish"
+            onClick={() => socket?.reconnect()}
+          >
             Reconnect
           </button>
         )}
@@ -196,14 +259,21 @@ export function LivePage() {
         <p className="muted small">
           Captures mono PCM 16‑bit LE @ 16kHz and streams{" "}
           <code>audio.chunk</code> / <code>audio.mark</code> on the live
-          WebSocket. Server replies with <code>audio.ack</code> (RMS + bytes).
-          STT vendor plugs in next without changing this path.
+          WebSocket. Server replies with <code>audio.ack</code> and drives STT
+          (<code>mock</code> or <code>elevenlabs</code>). Enable only while the
+          round is <strong>live</strong> with an active phase. One mic owner per
+          round (first client to stream wins).
         </p>
         <div className="btn-row">
           {!micLive && !micMuted ? (
             <button
               type="button"
-              disabled={conn !== "live"}
+              disabled={!canMic}
+              title={
+                canMic
+                  ? "Start streaming mic audio"
+                  : "Start the round first (live + phase)"
+              }
               onClick={() => void mic.start()}
             >
               Enable mic
@@ -240,16 +310,20 @@ export function LivePage() {
       <section className="card">
         <h2>Controls</h2>
         <div className="btn-row">
-          <button type="button" onClick={() => void act("start_round")}>
+          <button
+            type="button"
+            disabled={conn !== "live" || state?.status === "live"}
+            onClick={() => act("start_round")}
+          >
             Start round
           </button>
           <button
             type="button"
-            onClick={() => void act("end_speech")}
-            disabled={!state || state.status !== "live"}
+            onClick={() => act("end_speech")}
+            disabled={!state || state.status !== "live" || conn !== "live"}
             title={
               state?.status === "paused"
-                ? "Resume first — end speech while paused would previously skip a phase"
+                ? "Resume first — end speech while paused would skip a phase"
                 : "End current speech and advance"
             }
           >
@@ -257,31 +331,37 @@ export function LivePage() {
           </button>
           <button
             type="button"
-            onClick={() => void act("pause")}
-            disabled={!state || state.status !== "live"}
+            onClick={() => act("pause")}
+            disabled={!state || state.status !== "live" || conn !== "live"}
           >
             Pause
           </button>
           <button
             type="button"
-            onClick={() => void act("resume")}
-            disabled={!state || state.status !== "paused"}
+            onClick={() => act("resume")}
+            disabled={!state || state.status !== "paused" || conn !== "live"}
           >
             Resume
           </button>
           <button
             type="button"
-            onClick={() => void act("use_prep", { side: "aff", ms: 30_000 })}
+            disabled={!canPrep || conn !== "live"}
+            onClick={() => act("use_prep", { side: "aff", ms: 30_000 })}
           >
             Aff prep −0:30
           </button>
           <button
             type="button"
-            onClick={() => void act("use_prep", { side: "neg", ms: 30_000 })}
+            disabled={!canPrep || conn !== "live"}
+            onClick={() => act("use_prep", { side: "neg", ms: 30_000 })}
           >
             Neg prep −0:30
           </button>
-          <button type="button" onClick={() => void act("complete_round")}>
+          <button
+            type="button"
+            disabled={!canComplete || conn !== "live"}
+            onClick={() => act("complete_round")}
+          >
             Complete
           </button>
         </div>
@@ -309,7 +389,9 @@ export function LivePage() {
                 <span className="muted">
                   {micLive
                     ? "Audio streaming — listening for transcript…"
-                    : "Enable mic to start the audio path"}
+                    : canMic
+                      ? "Enable mic to start the audio path"
+                      : "Start the round, then enable the mic"}
                 </span>
               )
             )}
