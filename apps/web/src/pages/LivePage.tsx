@@ -1,23 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import type { RoundState, ServerMessage } from "@crossfire/contracts";
 import { getFormat } from "@crossfire/contracts";
 import { postAction } from "../api/client";
 import { LiveRoundSocket } from "../api/live";
+import { useMicStream } from "../hooks/useMicStream";
 import { formatMs } from "../lib/time";
+
+function LevelMeter({ value, label }: { value: number; label: string }) {
+  const pct = Math.min(100, Math.round(value * 200));
+  return (
+    <div className="meter">
+      <div className="meter-label">
+        <span>{label}</span>
+        <span className="muted small">{pct}%</span>
+      </div>
+      <div className="meter-track">
+        <div className="meter-fill" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
 
 export function LivePage() {
   const { id = "" } = useParams();
   const [state, setState] = useState<RoundState | null>(null);
   const [conn, setConn] = useState<string>("connecting");
+  const [socket, setSocket] = useState<LiveRoundSocket | null>(null);
   const [partial, setPartial] = useState("");
+  const [finals, setFinals] = useState<{ id: string; text: string }[]>([]);
   const [flags, setFlags] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [speechDisplayMs, setSpeechDisplayMs] = useState<number | null>(null);
 
+  const mic = useMicStream(socket);
+  const applyAckRef = useRef(mic.applyServerAck);
+  const stopMicRef = useRef(mic.stop);
+  applyAckRef.current = mic.applyServerAck;
+  stopMicRef.current = mic.stop;
+
   useEffect(() => {
     if (!id) return;
-    const socket = new LiveRoundSocket(id, {
+
+    const live = new LiveRoundSocket(id, {
       onStatus: setConn,
       onMessage: (msg: ServerMessage) => {
         switch (msg.type) {
@@ -40,14 +65,29 @@ export function LivePage() {
                 : prev,
             );
             break;
+          case "audio.ack":
+            applyAckRef.current({
+              rms: msg.rms,
+              chunks: msg.chunks,
+              bytes: msg.bytes,
+              speaking: msg.speaking,
+            });
+            break;
           case "transcript.partial":
             setPartial(msg.text);
             break;
           case "transcript.final":
             setPartial("");
+            setFinals((f) =>
+              [...f, { id: msg.utterance.id, text: msg.utterance.text }].slice(
+                -30,
+              ),
+            );
             break;
           case "rule.flag":
-            setFlags((f) => [`${msg.flag.severity}: ${msg.flag.message}`, ...f].slice(0, 20));
+            setFlags((f) =>
+              [`${msg.flag.severity}: ${msg.flag.message}`, ...f].slice(0, 20),
+            );
             break;
           case "error":
             setError(`${msg.code}: ${msg.message}`);
@@ -57,8 +97,15 @@ export function LivePage() {
         }
       },
     });
-    socket.connect();
-    return () => socket.close();
+
+    setSocket(live);
+    live.connect();
+
+    return () => {
+      stopMicRef.current();
+      live.close();
+      setSocket(null);
+    };
   }, [id]);
 
   const phaseLabel = useMemo(() => {
@@ -86,6 +133,9 @@ export function LivePage() {
     return <div className="card">Missing round id</div>;
   }
 
+  const micLive = mic.state.status === "live";
+  const micMuted = mic.state.status === "muted";
+
   return (
     <div className="stack">
       <div className="toolbar">
@@ -93,6 +143,13 @@ export function LivePage() {
           ← Setup
         </Link>
         <span className={conn === "live" ? "pill ok" : "pill"}>{conn}</span>
+        <span
+          className={
+            micLive ? "pill ok" : mic.state.status === "error" ? "pill bad" : "pill"
+          }
+        >
+          mic: {mic.state.status}
+        </span>
       </div>
 
       <section className="card timer-card">
@@ -109,6 +166,52 @@ export function LivePage() {
           </span>
         </div>
         <p className="resolution">{state?.resolution}</p>
+      </section>
+
+      <section className="card">
+        <h2>Microphone</h2>
+        <p className="muted small">
+          Captures mono PCM 16‑bit LE @ 16kHz and streams{" "}
+          <code>audio.chunk</code> / <code>audio.mark</code> on the live
+          WebSocket. Server replies with <code>audio.ack</code> (RMS + bytes).
+          STT vendor plugs in next without changing this path.
+        </p>
+        <div className="btn-row">
+          {!micLive && !micMuted ? (
+            <button
+              type="button"
+              disabled={conn !== "live"}
+              onClick={() => void mic.start()}
+            >
+              Enable mic
+            </button>
+          ) : (
+            <>
+              <button type="button" onClick={() => mic.setMuted(!micMuted)}>
+                {micMuted ? "Unmute" : "Mute"}
+              </button>
+              <button type="button" onClick={() => mic.stop()}>
+                Stop mic
+              </button>
+            </>
+          )}
+        </div>
+        <div className="meter-stack">
+          <LevelMeter value={mic.state.localRms} label="Local level" />
+          <LevelMeter value={mic.state.serverRms} label="Server ack RMS" />
+        </div>
+        <div className="meta-row">
+          <span className="pill">
+            chunks {mic.state.serverChunks}
+            {mic.state.serverSpeaking ? " · speaking" : ""}
+          </span>
+          <span className="pill">
+            {(mic.state.serverBytes / 1024).toFixed(1)} KiB received by API
+          </span>
+        </div>
+        {(mic.state.error || error) && (
+          <div className="error-box">{mic.state.error ?? error}</div>
+        )}
       </section>
 
       <section className="card">
@@ -142,18 +245,30 @@ export function LivePage() {
             Complete
           </button>
         </div>
-        {error && <div className="error-box">{error}</div>}
       </section>
 
       <section className="grid-2">
         <div className="card">
           <h2>Live transcript</h2>
           <p className="muted small">
-            Audio → STT lands here via <code>transcript.*</code> events. Mic
-            capture is next; server already accepts <code>audio.chunk</code>.
+            Partials/finals will stream from STT. Pipe is ready; content appears
+            after the speech gateway is connected.
           </p>
           <div className="transcript">
-            {partial || <span className="muted">Waiting for speech…</span>}
+            {finals.map((line) => (
+              <div key={line.id}>{line.text}</div>
+            ))}
+            {partial ? (
+              <div className="partial">{partial}</div>
+            ) : (
+              !finals.length && (
+                <span className="muted">
+                  {micLive
+                    ? "Audio streaming — waiting for STT…"
+                    : "Enable mic to start the audio path"}
+                </span>
+              )
+            )}
           </div>
         </div>
         <div className="card">

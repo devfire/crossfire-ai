@@ -21,6 +21,10 @@ export class LiveRoundSocket {
     private readonly handlers: LiveHandlers,
   ) {}
 
+  get isOpen(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
   connect(): void {
     this.intentionalClose = false;
     this.handlers.onStatus("connecting");
@@ -59,10 +63,12 @@ export class LiveRoundSocket {
     };
   }
 
-  send(msg: ClientMessage): void {
+  send(msg: ClientMessage): boolean {
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
+      return true;
     }
+    return false;
   }
 
   close(): void {

@@ -235,3 +235,38 @@ h2 {
 h2 {
   font-size: 1.05rem;
 }
+
+.meter-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  margin: 0.9rem 0 0.6rem;
+}
+
+.meter-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.85rem;
+  margin-bottom: 0.25rem;
+}
+
+.meter-track {
+  height: 0.55rem;
+  border-radius: 999px;
+  background: #0c1326;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #35d0ba, #4f8cff);
+  transition: width 80ms linear;
+}
+
+.transcript .partial {
+  color: var(--accent);
+  font-style: italic;
+}

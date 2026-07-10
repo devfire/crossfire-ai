@@ -9,6 +9,7 @@ import {
   IllegalActionError,
   RoundNotFoundError,
 } from "../debate/engine.js";
+import { SpeechIngestError, SpeechSession } from "../speech/session.js";
 import { liveHub } from "../ws/hub.js";
 
 const ROUND_ACTIONS = new Set<RoundActionName>([
@@ -32,6 +33,7 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
     { websocket: true },
     (socket, req) => {
       const roundId = req.params.id;
+      const speech = new SpeechSession();
 
       let state;
       try {
@@ -63,7 +65,6 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
         state,
       });
 
-      // Heartbeat clock ticks while connected (UI smooth sync).
       const tick = setInterval(() => {
         try {
           const current = debateEngine.get(roundId);
@@ -94,8 +95,17 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
         }
 
         try {
-          handleClientMessage(roundId, msg, socket);
+          handleClientMessage(roundId, msg, socket, speech);
         } catch (e) {
+          if (e instanceof SpeechIngestError) {
+            liveHub.send(socket, {
+              type: "error",
+              eventSeq: liveHub.nextSeq(roundId),
+              code: e.code,
+              message: e.message,
+            });
+            return;
+          }
           const message = e instanceof Error ? e.message : "Unknown error";
           const code =
             e instanceof IllegalActionError
@@ -124,6 +134,7 @@ function handleClientMessage(
   roundId: string,
   msg: ClientMessage,
   socket: import("ws").WebSocket,
+  speech: SpeechSession,
 ): void {
   switch (msg.type) {
     case "hello":
@@ -150,7 +161,6 @@ function handleClientMessage(
 
     case "intent": {
       if (msg.name === "correct_transcript") {
-        // Placeholder until STT pipeline lands.
         liveHub.send(socket, {
           type: "error",
           eventSeq: liveHub.nextSeq(roundId),
@@ -188,11 +198,22 @@ function handleClientMessage(
     }
 
     case "audio.chunk":
-      // Speech gateway plugs in here. Acknowledge path exists without STT yet.
+    case "audio.mark": {
+      const result = speech.handle(msg);
+      if (result.shouldAck) {
+        // Ack only to the producer socket (not broadcast to other viewers).
+        liveHub.send(socket, {
+          type: "audio.ack",
+          eventSeq: liveHub.nextSeq(roundId),
+          lastSeq: result.lastSeq,
+          chunks: result.chunks,
+          bytes: result.bytes,
+          rms: result.rms,
+          speaking: result.speaking,
+        });
+      }
       break;
-
-    case "audio.mark":
-      break;
+    }
 
     default: {
       liveHub.send(socket, {

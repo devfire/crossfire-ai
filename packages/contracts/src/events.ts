@@ -101,6 +101,21 @@ export type ServerMessage =
       serverTimeMs: number;
     }
   | {
+      /** Confirms the server ingested audio; used for meters + path health. */
+      type: "audio.ack";
+      eventSeq: number;
+      /** Last client chunk seq accepted. */
+      lastSeq: number;
+      /** Chunks received on this connection. */
+      chunks: number;
+      /** Total PCM payload bytes (decoded) on this connection. */
+      bytes: number;
+      /** RMS of last chunk, 0..1. */
+      rms: number;
+      /** True while server considers the stream mid-utterance. */
+      speaking: boolean;
+    }
+  | {
       type: "pong";
       eventSeq: number;
       clientTimeMs: number;
