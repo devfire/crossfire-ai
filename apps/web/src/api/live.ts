@@ -11,10 +11,24 @@ export type LiveHandlers = {
 /**
  * Thin WS client — no debate rules. Only reduces server events.
  */
+/** Room event types that advance shared resume cursors. */
+const ROOM_EVENT_TYPES = new Set<ServerMessage["type"]>([
+  "round.snapshot",
+  "transcript.partial",
+  "transcript.final",
+  "claim.upsert",
+  "rule.flag",
+  "coach.delta",
+  "coach.done",
+  "clock.tick",
+]);
+
 export class LiveRoundSocket {
   private ws: WebSocket | null = null;
   private intentionalClose = false;
   private reconnectTimer: number | null = null;
+  /** Highest room eventSeq observed (for hello.lastEventSeq resume). */
+  private lastRoomEventSeq = 0;
 
   constructor(
     private readonly roundId: string,
@@ -25,6 +39,10 @@ export class LiveRoundSocket {
     return this.ws?.readyState === WebSocket.OPEN;
   }
 
+  get lastEventSeq(): number {
+    return this.lastRoomEventSeq;
+  }
+
   connect(): void {
     this.intentionalClose = false;
     this.handlers.onStatus("connecting");
@@ -33,15 +51,26 @@ export class LiveRoundSocket {
 
     ws.onopen = () => {
       this.handlers.onStatus("live");
-      this.send({
+      const hello: ClientMessage = {
         type: "hello",
         protocolVersion: WS_PROTOCOL_VERSION,
-      });
+      };
+      if (this.lastRoomEventSeq > 0) {
+        hello.lastEventSeq = this.lastRoomEventSeq;
+      }
+      this.send(hello);
     };
 
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as ServerMessage;
+        if (
+          ROOM_EVENT_TYPES.has(msg.type) &&
+          typeof msg.eventSeq === "number" &&
+          msg.eventSeq > this.lastRoomEventSeq
+        ) {
+          this.lastRoomEventSeq = msg.eventSeq;
+        }
         this.handlers.onMessage(msg);
       } catch {
         /* ignore malformed */

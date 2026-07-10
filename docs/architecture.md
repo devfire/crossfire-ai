@@ -58,6 +58,19 @@ Mic (SPA) → `audio.chunk` → `SpeechSession` → `SttProvider` (`mock` | `ele
 
 See [`stt-elevenlabs.md`](./stt-elevenlabs.md).
 
+## Live `eventSeq` model
+
+`eventSeq` is a **per-round room sequence**, not per-socket:
+
+| Kind | Examples | Advances room seq? | Delivery |
+|------|----------|--------------------|----------|
+| Room | shared `clock.tick`, mutation `round.snapshot`, `transcript.*`, coach/claim | yes | broadcast to all subscribers |
+| Connection-local | join `round.snapshot`, `audio.ack`, `pong`, transport `error`, `hello.ok` | **no** (stamps latest room seq) | single socket |
+
+Clock ticks are **hub-owned** (one interval per round). Private per-socket heartbeats previously burned shared seq numbers and produced multi-tab gaps — fixed.
+
+On reconnect, client `hello.lastEventSeq` triggers room-history replay (`LiveHub.replaySince`) plus a connection-local authoritative `round.snapshot` (converge without inventing holes for other tabs).
+
 ## Next modules
 
 1. Claim extract + coach stream (LLM)  
