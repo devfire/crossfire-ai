@@ -54,9 +54,20 @@ Example rule:
 
 ## Speech pipeline
 
-Mic (SPA) → `audio.chunk` → `SpeechSession` → `SttProvider` (`mock` | `elevenlabs`) → `transcript.*`.
+Mic (SPA) → `audio.chunk` → `SpeechSession` → lazy `SttProvider` (`mock` | `elevenlabs`) → `transcript.*`.
+
+Guards:
+- Audio only while round is **live** with an active phase (`allowAudio`)
+- **One mic owner** per round (first socket to stream wins; `MIC_TAKEN` otherwise)
+- Client VAD gates chunks (no silence upload) and debounces `speech_end`
+- Mock STT only invents text when RMS has energy
+- ElevenLabs sockets open on first audio/mark (projector tabs cost nothing) and reconnect with backoff
 
 See [`stt-elevenlabs.md`](./stt-elevenlabs.md).
+
+## Live controls (single write path)
+
+The Live UI sends all mutations as WebSocket `intent` messages so STT commit + `round.snapshot` stay atomic. REST `POST /v1/rounds/:id/actions` remains for tools/tests and now also calls `commitRoundSpeech` on `end_speech` / `complete_round`.
 
 ## In-memory round lifecycle
 
@@ -83,6 +94,8 @@ Rounds with open live sockets are **protected** and never reaped. Eviction also 
 Clock ticks are **hub-owned** (one interval per round). Private per-socket heartbeats previously burned shared seq numbers and produced multi-tab gaps — fixed.
 
 On reconnect, client `hello.lastEventSeq` triggers room-history replay (`LiveHub.replaySince`) plus a connection-local authoritative `round.snapshot` (converge without inventing holes for other tabs).
+
+**Replay history** stores mutation snapshots, transcripts, claims, coach, and rule flags only — **not** `clock.tick` (1Hz ticks would evict useful finals within ~4 minutes). Clients converge the clock from the next live tick or snapshot. `hello.protocolVersion` must match `WS_PROTOCOL_VERSION`.
 
 ## Next modules
 
