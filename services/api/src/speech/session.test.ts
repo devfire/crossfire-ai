@@ -16,6 +16,10 @@ function pcmBase64(samples: number[], amplitude = 16000): string {
   return buf.toString("base64");
 }
 
+function silentBase64(n = 320): string {
+  return Buffer.alloc(n * 2).toString("base64");
+}
+
 describe("SpeechSession", () => {
   it("accepts pcm chunk and reports rms/bytes", () => {
     const session = new SpeechSession({
@@ -72,7 +76,61 @@ describe("SpeechSession", () => {
     session.close();
   });
 
-  it("mock STT emits final on speech_end after chunks", async () => {
+  it("clears speaking after sustained silent chunks", () => {
+    const session = new SpeechSession({
+      onPartial: () => {},
+      onFinal: () => {},
+      onError: () => {},
+    });
+    const loud = pcmBase64(Array.from({ length: 320 }, () => 0.5));
+    const first = session.handle({
+      type: "audio.chunk",
+      seq: 1,
+      codec: "pcm_s16le",
+      sampleRate: 16_000,
+      data: loud,
+    });
+    assert.equal(first.speaking, true);
+
+    let last = first;
+    for (let seq = 2; seq <= 10; seq++) {
+      last = session.handle({
+        type: "audio.chunk",
+        seq,
+        codec: "pcm_s16le",
+        sampleRate: 16_000,
+        data: silentBase64(),
+      });
+    }
+    assert.equal(last.speaking, false);
+    session.close();
+  });
+
+  it("rejects audio when allowAudio is false", () => {
+    const session = new SpeechSession(
+      {
+        onPartial: () => {},
+        onFinal: () => {},
+        onError: () => {},
+      },
+      { allowAudio: false },
+    );
+    assert.throws(
+      () =>
+        session.handle({
+          type: "audio.chunk",
+          seq: 1,
+          codec: "pcm_s16le",
+          sampleRate: 16_000,
+          data: silentBase64(),
+        }),
+      (e: unknown) =>
+        e instanceof SpeechIngestError && e.code === "AUDIO_NOT_ALLOWED",
+    );
+    session.close();
+  });
+
+  it("mock STT emits final on speech_end after energetic chunks", async () => {
     const finals: Utterance[] = [];
     const partials: string[] = [];
     const session = new SpeechSession({
@@ -93,11 +151,32 @@ describe("SpeechSession", () => {
       });
     }
     session.handle({ type: "audio.mark", event: "speech_end" });
-    // mock finales synchronously
     assert.ok(finals.length >= 1, "expected mock final utterance");
     assert.equal(finals[0]?.phaseId, "1ac");
     assert.ok((finals[0]?.text.length ?? 0) > 10);
     assert.ok(partials.length >= 1, "expected partial growth");
+    session.close();
+  });
+
+  it("mock STT does not invent finals for silence-only utterances", () => {
+    const finals: Utterance[] = [];
+    const session = new SpeechSession({
+      onPartial: () => {},
+      onFinal: (u) => finals.push(u),
+      onError: () => {},
+    });
+    session.handle({ type: "audio.mark", event: "speech_start" });
+    for (let seq = 1; seq <= 6; seq++) {
+      session.handle({
+        type: "audio.chunk",
+        seq,
+        codec: "pcm_s16le",
+        sampleRate: 16_000,
+        data: silentBase64(),
+      });
+    }
+    session.handle({ type: "audio.mark", event: "speech_end" });
+    assert.equal(finals.length, 0);
     session.close();
   });
 });

@@ -26,9 +26,19 @@ export interface TranscriptSink {
   onError: (code: string, message: string) => void;
 }
 
+export interface SpeechSessionOptions {
+  /**
+   * When false, audio.chunk/mark are rejected until allowAudio() is called.
+   * Live rounds call allow once status is live with an active phase.
+   */
+  allowAudio?: boolean;
+  /** RMS threshold treated as “energy present” for speaking sticky bit. */
+  energyThreshold?: number;
+}
+
 /**
  * Per-WS-connection speech ingest + STT.
- * Validates PCM, meters RMS, and forwards to the configured SttProvider.
+ * Validates PCM, meters RMS, and lazily opens the configured SttProvider.
  */
 export class SpeechSession {
   private chunks = 0;
@@ -39,8 +49,40 @@ export class SpeechSession {
   private stt: SttStream | null = null;
   private phaseId: string | null = null;
   private tOffsetMs = Date.now();
+  private audioAllowed: boolean;
+  private readonly energyThreshold: number;
+  /** Silent frames since last energy — clear speaking after enough of them. */
+  private silentFrames = 0;
+  private readonly silenceFramesToClear = 6;
 
-  constructor(private readonly sink: TranscriptSink) {
+  constructor(
+    private readonly sink: TranscriptSink,
+    opts: SpeechSessionOptions = {},
+  ) {
+    this.audioAllowed = opts.allowAudio ?? true;
+    this.energyThreshold = opts.energyThreshold ?? 0.02;
+  }
+
+  setPhaseId(phaseId: string | null): void {
+    this.phaseId = phaseId;
+  }
+
+  /** Permit audio ingest (live round with phase). */
+  allowAudio(allowed: boolean): void {
+    this.audioAllowed = allowed;
+    if (!allowed) {
+      this.speaking = false;
+      this.silentFrames = 0;
+    }
+  }
+
+  get isAudioAllowed(): boolean {
+    return this.audioAllowed;
+  }
+
+  /** Open vendor/mock stream on first real work. */
+  private ensureStt(): SttStream {
+    if (this.stt) return this.stt;
     const provider = getSttProvider();
     this.stt = provider.open({
       onPartial: (p) => this.sink.onPartial(p.text, p.tMs),
@@ -57,23 +99,29 @@ export class SpeechSession {
       },
       onError: (code, message) => this.sink.onError(code, message),
     });
-  }
-
-  setPhaseId(phaseId: string | null): void {
-    this.phaseId = phaseId;
+    return this.stt;
   }
 
   /** Decode / validate one client audio message and drive STT. */
   handle(
     msg: Extract<ClientMessage, { type: "audio.chunk" | "audio.mark" }>,
   ): AudioIngestResult {
+    if (!this.audioAllowed) {
+      throw new SpeechIngestError(
+        "AUDIO_NOT_ALLOWED",
+        "Audio is only accepted while the round is live with an active phase — start the round first",
+      );
+    }
+
     if (msg.type === "audio.mark") {
       if (msg.event === "speech_start" || msg.event === "ptt_down") {
         this.speaking = true;
+        this.silentFrames = 0;
       } else if (msg.event === "speech_end" || msg.event === "ptt_up") {
         this.speaking = false;
+        this.silentFrames = 0;
       }
-      this.stt?.mark(msg.event);
+      this.ensureStt().mark(msg.event);
       return {
         lastSeq: this.lastSeq,
         chunks: this.chunks,
@@ -126,15 +174,22 @@ export class SpeechSession {
     this.lastSeq = msg.seq;
     this.lastRms = rms;
 
-    if (rms > 0.02) {
+    if (rms > this.energyThreshold) {
       this.speaking = true;
+      this.silentFrames = 0;
+    } else {
+      this.silentFrames += 1;
+      if (this.silentFrames >= this.silenceFramesToClear) {
+        this.speaking = false;
+      }
     }
 
-    this.stt?.write({
+    this.ensureStt().write({
       seq: msg.seq,
       sampleRate: msg.sampleRate,
       dataBase64: msg.data,
       pcm,
+      rms,
     });
 
     return {
