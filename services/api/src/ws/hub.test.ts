@@ -190,4 +190,45 @@ describe("LiveHub sequencing", () => {
       [2, 3],
     );
   });
+
+  it("does not buffer clock.tick in reconnect history", () => {
+    const a = mockSocket();
+    hub.subscribe("r1", a.socket);
+
+    hub.broadcastRoom("r1", {
+      type: "clock.tick",
+      eventSeq: 0,
+      speechMsRemaining: 1000,
+      running: true,
+      serverTimeMs: 1,
+    });
+    hub.broadcastRoom("r1", {
+      type: "transcript.final",
+      eventSeq: 0,
+      utterance: {
+        id: "u1",
+        phaseId: "1ac",
+        text: "keep me",
+        t0Ms: 0,
+        t1Ms: 1,
+        isFinal: true,
+      },
+    });
+    hub.broadcastRoom("r1", {
+      type: "clock.tick",
+      eventSeq: 0,
+      speechMsRemaining: 900,
+      running: true,
+      serverTimeMs: 2,
+    });
+
+    assert.equal(hub.currentRoomSeq("r1"), 3);
+    assert.equal(hub.historySize("r1"), 1, "only transcript/finals (etc) in history");
+
+    const rejoin = mockSocket();
+    const n = hub.replaySince("r1", 0, rejoin.socket);
+    assert.equal(n, 1);
+    assert.equal(rejoin.sent[0]?.type, "transcript.final");
+    assert.equal(rejoin.sent[0]?.eventSeq, 2);
+  });
 });

@@ -25,6 +25,21 @@ export interface RoomEventRecord {
 const ROOM_HISTORY_LIMIT = 256;
 
 /**
+ * Events kept for reconnect replay. Excludes high-frequency clock.tick so
+ * ~4 minutes of ticks cannot push out transcript finals / snapshots.
+ * Clients converge clock via the next live tick or snapshot.
+ */
+const HISTORY_TYPES = new Set<ServerMessage["type"]>([
+  "round.snapshot",
+  "transcript.partial",
+  "transcript.final",
+  "claim.upsert",
+  "rule.flag",
+  "coach.delta",
+  "coach.done",
+]);
+
+/**
  * Per-round fan-out for live WS events.
  *
  * Sequencing model:
@@ -201,6 +216,7 @@ export class LiveHub {
     eventSeq: number,
     message: ServerMessage,
   ): void {
+    if (!HISTORY_TYPES.has(message.type)) return;
     const list = this.historyByRound.get(roundId) ?? [];
     list.push({ eventSeq, message });
     while (list.length > ROOM_HISTORY_LIMIT) list.shift();
