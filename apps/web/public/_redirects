@@ -1,0 +1,2 @@
+# Amplify also accepts rewrites via console. This SPA fallback covers most hosts:
+# /*    /index.html   200

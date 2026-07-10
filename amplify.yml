@@ -1,0 +1,34 @@
+# Amplify Hosting → Vite SPA only (apps/web).
+# API is NOT hosted here; deploy services/api as a container separately.
+#
+# Amplify Console env vars (build-time, embedded by Vite):
+#   VITE_API_BASE_URL=https://api.yourdomain.com
+#   VITE_WS_BASE_URL=wss://api.yourdomain.com
+#
+# Monorepo: check "My app is a monorepo" and app root apps/web if connecting via UI.
+# Context7 (/aws-amplify/docs): applications[].appRoot + SPA rewrite to index.html.
+version: 1
+applications:
+  - appRoot: apps/web
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            # Install from monorepo root (npm workspaces)
+            - npm ci --prefix ../..
+            - npm run build --prefix ../.. --workspace=@crossfire/contracts
+        build:
+          commands:
+            - |
+              cat > .env.production <<EOF
+              VITE_API_BASE_URL=${VITE_API_BASE_URL:-https://api.example.com}
+              VITE_WS_BASE_URL=${VITE_WS_BASE_URL:-wss://api.example.com}
+              EOF
+            - npm run build --prefix ../.. --workspace=@crossfire/web
+      artifacts:
+        baseDirectory: dist
+        files:
+          - "**/*"
+      cache:
+        paths:
+          - ../../node_modules/**/*

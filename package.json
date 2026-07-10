@@ -1,0 +1,24 @@
+{
+  "name": "crossfire-ai",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AI debate assistant — decoupled Vite SPA + API",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "postinstall": "npm run build --workspace=@crossfire/contracts",
+    "dev:web": "npm run dev --workspace=@crossfire/web",
+    "dev:api": "npm run dev --workspace=@crossfire/api",
+    "build": "npm run build --workspace=@crossfire/contracts && npm run build --workspace=@crossfire/api && npm run build --workspace=@crossfire/web",
+    "build:web": "npm run build --workspace=@crossfire/contracts && npm run build --workspace=@crossfire/web",
+    "build:api": "npm run build --workspace=@crossfire/contracts && npm run build --workspace=@crossfire/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
