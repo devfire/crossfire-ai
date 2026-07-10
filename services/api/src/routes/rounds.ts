@@ -42,6 +42,10 @@ export async function registerRoundRoutes(app: FastifyInstance): Promise<void> {
       active: activeSttProviderId(),
       elevenLabsKeyPresent: Boolean(config.elevenLabsApiKey),
     },
+    memory: {
+      rounds: debateEngine.stats(),
+      hubTrackedRounds: liveHub.trackedRoundIds().length,
+    },
   }));
 
   app.get("/v1/formats", async () => ({

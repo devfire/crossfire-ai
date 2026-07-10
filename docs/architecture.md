@@ -58,6 +58,19 @@ Mic (SPA) → `audio.chunk` → `SpeechSession` → `SttProvider` (`mock` | `ele
 
 See [`stt-elevenlabs.md`](./stt-elevenlabs.md).
 
+## In-memory round lifecycle
+
+MVP state is process-local (`DebateEngine` + `LiveHub`). Abandoned setup reloads and finished rounds would otherwise accumulate for the life of `npm run dev:api`.
+
+| Policy | Default | Env |
+|--------|---------|-----|
+| Idle TTL (setup/live/paused) | 2h since last get/apply | `ROUND_IDLE_TTL_MS` |
+| Completed TTL | 30m since last touch | `ROUND_COMPLETED_TTL_MS` |
+| Max rounds | 100 (LRU, prefers completed/setup) | `ROUND_MAX_COUNT` |
+| Sweep interval | 60s | `ROUND_SWEEP_INTERVAL_MS` |
+
+Rounds with open live sockets are **protected** and never reaped. Eviction also calls `LiveHub.forgetRound` so `roomSeq` / history maps do not leak independently.
+
 ## Live `eventSeq` model
 
 `eventSeq` is a **per-round room sequence**, not per-socket:

@@ -104,4 +104,68 @@ describe("DebateEngine", () => {
     assert.equal(next.clock.speechMsRemaining, 3 * 60_000);
     assert.equal(next.clock.running, true);
   });
+
+  it("evicts idle rounds past TTL and never protected ones", () => {
+    let t = 1_000_000;
+    const protectedIds = new Set<string>();
+    const dropped: string[] = [];
+    const engine = new DebateEngine({
+      now: () => t,
+      idleTtlMs: 1_000,
+      completedTtlMs: 500,
+      maxRounds: 100,
+      isProtected: (id) => protectedIds.has(id),
+      onEvict: (id) => dropped.push(id),
+    });
+
+    const a = engine.create({ format: "pf", mode: "coach", resolution: "A" });
+    const b = engine.create({ format: "pf", mode: "coach", resolution: "B" });
+    protectedIds.add(b.id);
+
+    t += 1_001;
+    const { evicted } = engine.sweep();
+    assert.ok(evicted.includes(a.id));
+    assert.ok(!evicted.includes(b.id));
+    assert.throws(() => engine.get(a.id));
+    assert.equal(engine.get(b.id).resolution, "B");
+    assert.ok(dropped.includes(a.id));
+  });
+
+  it("enforces maxRounds with LRU preferring setup/completed", () => {
+    let t = 0;
+    const engine = new DebateEngine({
+      now: () => t,
+      idleTtlMs: 0,
+      completedTtlMs: 0,
+      maxRounds: 2,
+    });
+
+    t = 1;
+    const a = engine.create({ format: "pf", mode: "coach", resolution: "A" });
+    t = 2;
+    const b = engine.create({ format: "pf", mode: "coach", resolution: "B" });
+    t = 3;
+    const c = engine.create({ format: "pf", mode: "coach", resolution: "C" });
+
+    assert.equal(engine.size(), 2);
+    assert.throws(() => engine.get(a.id), /not found/i);
+    assert.equal(engine.get(b.id).id, b.id);
+    assert.equal(engine.get(c.id).id, c.id);
+  });
+
+  it("completed TTL is shorter than idle when both apply", () => {
+    let t = 0;
+    const engine = new DebateEngine({
+      now: () => t,
+      idleTtlMs: 10_000,
+      completedTtlMs: 1_000,
+      maxRounds: 50,
+    });
+    const r = engine.create({ format: "ld", mode: "coach", resolution: "R" });
+    engine.apply(r.id, "start_round");
+    engine.apply(r.id, "complete_round");
+    t = 1_001;
+    engine.sweep();
+    assert.throws(() => engine.get(r.id));
+  });
 });

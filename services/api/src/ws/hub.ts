@@ -177,6 +177,25 @@ export class LiveHub {
     return this.historyByRound.get(roundId)?.length ?? 0;
   }
 
+  /**
+   * Drop sequencing / history / clock for a round after DebateEngine eviction.
+   * Does not close active sockets (protected rounds skip eviction).
+   */
+  forgetRound(roundId: string): void {
+    this.roomSeqByRound.delete(roundId);
+    this.historyByRound.delete(roundId);
+    this.stopClockTimer(roundId);
+  }
+
+  /** Round ids currently holding room state (diagnostics). */
+  trackedRoundIds(): string[] {
+    const ids = new Set<string>();
+    for (const id of this.roomSeqByRound.keys()) ids.add(id);
+    for (const id of this.historyByRound.keys()) ids.add(id);
+    for (const id of this.clockTimers.keys()) ids.add(id);
+    return [...ids];
+  }
+
   private pushHistory(
     roundId: string,
     eventSeq: number,

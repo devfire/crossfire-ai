@@ -47,6 +47,16 @@ function env(name: string, fallback?: string): string {
 const sttRaw = env("STT_PROVIDER", "mock").toLowerCase();
 const sttProvider = sttRaw === "elevenlabs" ? "elevenlabs" : "mock";
 
+function envInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) {
+    throw new Error(`Env ${name} must be a non-negative number (got ${raw})`);
+  }
+  return Math.floor(n);
+}
+
 export const config = {
   host: env("HOST", "0.0.0.0"),
   port: Number(env("PORT", "8080")),
@@ -63,4 +73,12 @@ export const config = {
   elevenLabsWsUrl: env("ELEVENLABS_WS_URL", "wss://api.elevenlabs.io"),
   elevenLabsSttModel: env("ELEVENLABS_STT_MODEL", "scribe_v2_realtime"),
   elevenLabsSttLanguage: env("ELEVENLABS_STT_LANGUAGE", "en"),
+  /** Drop idle setup/live/paused rounds after this idle time (default 2h). 0 = off. */
+  roundIdleTtlMs: envInt("ROUND_IDLE_TTL_MS", 2 * 60 * 60_000),
+  /** Drop completed rounds after this idle time (default 30m). 0 = off. */
+  roundCompletedTtlMs: envInt("ROUND_COMPLETED_TTL_MS", 30 * 60_000),
+  /** Hard cap on in-memory rounds (default 100). 0 = unlimited. */
+  roundMaxCount: envInt("ROUND_MAX_COUNT", 100),
+  /** How often to run TTL sweep (default 60s). */
+  roundSweepIntervalMs: envInt("ROUND_SWEEP_INTERVAL_MS", 60_000),
 };
