@@ -220,13 +220,30 @@ export function LivePage() {
           <button type="button" onClick={() => void act("start_round")}>
             Start round
           </button>
-          <button type="button" onClick={() => void act("end_speech")}>
+          <button
+            type="button"
+            onClick={() => void act("end_speech")}
+            disabled={!state || state.status !== "live"}
+            title={
+              state?.status === "paused"
+                ? "Resume first — end speech while paused would previously skip a phase"
+                : "End current speech and advance"
+            }
+          >
             End speech → next
           </button>
-          <button type="button" onClick={() => void act("pause")}>
+          <button
+            type="button"
+            onClick={() => void act("pause")}
+            disabled={!state || state.status !== "live"}
+          >
             Pause
           </button>
-          <button type="button" onClick={() => void act("resume")}>
+          <button
+            type="button"
+            onClick={() => void act("resume")}
+            disabled={!state || state.status !== "paused"}
+          >
             Resume
           </button>
           <button

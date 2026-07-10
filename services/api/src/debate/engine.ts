@@ -156,6 +156,11 @@ export class DebateEngine {
     if (round.status === "completed") {
       throw new IllegalActionError("Round already completed");
     }
+    if (round.status === "paused") {
+      throw new IllegalActionError(
+        "Cannot advance phase while paused — resume first",
+      );
+    }
     const format = getFormat(round.format);
     const next = round.phaseIndex + 1;
     if (next >= format.phases.length) {
@@ -180,7 +185,14 @@ export class DebateEngine {
   }
 
   private endSpeech(round: RoundState): void {
-    if (round.status !== "live" && round.status !== "paused") {
+    // Pause freezes the round; advancing from there was silently un-pausing
+    // and skipping a phase (coach interruption reflex footgun).
+    if (round.status === "paused") {
+      throw new IllegalActionError(
+        "Cannot end speech while paused — resume first, then end speech to advance",
+      );
+    }
+    if (round.status !== "live") {
       throw new IllegalActionError("No active speech to end");
     }
     round.clock.running = false;
