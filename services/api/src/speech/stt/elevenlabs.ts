@@ -32,6 +32,9 @@ const DEBATE_KEYTERMS = [
   "timeframe",
 ];
 
+const MAX_RECONNECT_ATTEMPTS = 4;
+const RECONNECT_BASE_MS = 500;
+
 export interface ElevenLabsSttConfig {
   apiKey: string;
   /** Default: wss://api.elevenlabs.io */
@@ -46,8 +49,8 @@ export interface ElevenLabsSttConfig {
  * ElevenLabs Scribe v2 Realtime via raw WebSocket (server-side API key).
  * Spec: wss://api.elevenlabs.io/v1/speech-to-text/realtime
  *
- * Auth header xi-api-key. Client tokens intentionally unsupported here —
- * secrets stay on the API process only.
+ * Auth header xi-api-key. Secrets stay on the API process only.
+ * Streams reconnect with backoff after non-fatal closes.
  */
 export class ElevenLabsSttProvider implements SttProvider {
   readonly id = "elevenlabs" as const;
@@ -69,16 +72,25 @@ class ElevenLabsSttStream implements SttStream {
   private firstChunkSent = false;
   private pendingCommit = false;
   private sampleRate = 16_000;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Defer open until first write/mark so projector tabs cost nothing. */
+  private everOpened = false;
 
   constructor(
     private readonly cfg: ElevenLabsSttConfig,
     private readonly handlers: SttStreamHandlers,
-  ) {
-    this.connect();
-  }
+  ) {}
 
   private connect(): void {
-    const base = (this.cfg.baseWsUrl ?? "wss://api.elevenlabs.io").replace(/\/$/, "");
+    if (this.closed) return;
+    this.everOpened = true;
+    this.ready = false;
+
+    const base = (this.cfg.baseWsUrl ?? "wss://api.elevenlabs.io").replace(
+      /\/$/,
+      "",
+    );
     const modelId = this.cfg.modelId ?? "scribe_v2_realtime";
     const commitStrategy = this.cfg.commitStrategy ?? "manual";
     const languageCode = this.cfg.languageCode ?? "en";
@@ -89,8 +101,6 @@ class ElevenLabsSttStream implements SttStream {
       commit_strategy: commitStrategy,
       language_code: languageCode,
       include_timestamps: "false",
-      // Debate vocab boost — API accepts repeated keyterms query params in some SDKs;
-      // we also can only rely on document defaults if rejected.
     });
     for (const term of DEBATE_KEYTERMS) {
       params.append("keyterms", term);
@@ -103,7 +113,7 @@ class ElevenLabsSttStream implements SttStream {
     this.ws = ws;
 
     ws.on("open", () => {
-      // session_started may arrive as first message; mark ready then too
+      // session_started is the real ready signal; some proxies delay it.
     });
 
     ws.on("message", (raw) => {
@@ -122,17 +132,56 @@ class ElevenLabsSttStream implements SttStream {
       }
     });
 
-    ws.on("close", () => {
+    ws.on("close", (code, reasonBuf) => {
       this.ready = false;
       this.ws = null;
+      if (this.closed) return;
+
+      const reason = String(reasonBuf ?? "");
+      const fatal =
+        code === 1008 ||
+        code === 4001 ||
+        code === 4003 ||
+        /auth|quota|terms|policy/i.test(reason);
+
+      if (fatal || this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+        this.handlers.onError(
+          "ELEVENLABS_CLOSED",
+          `Scribe closed (code=${code}${reason ? ` ${reason}` : ""})`,
+        );
+        return;
+      }
+
+      this.scheduleReconnect();
     });
   }
 
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer) return;
+    this.reconnectAttempts += 1;
+    const delay =
+      RECONNECT_BASE_MS * 2 ** Math.max(0, this.reconnectAttempts - 1);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.closed) return;
+      this.firstChunkSent = false;
+      this.connect();
+    }, delay);
+    if (
+      typeof this.reconnectTimer === "object" &&
+      this.reconnectTimer &&
+      "unref" in this.reconnectTimer
+    ) {
+      this.reconnectTimer.unref();
+    }
+  }
+
   private onMessage(data: Record<string, unknown>): void {
-    const type = String(data.message_type ?? "");
+    const type = String(data.message_type ?? data.type ?? "");
     switch (type) {
       case "session_started":
         this.ready = true;
+        this.reconnectAttempts = 0;
         this.handlers.onReady?.({ provider: "elevenlabs" });
         this.flushQueue();
         if (this.pendingCommit) {
@@ -173,12 +222,17 @@ class ElevenLabsSttStream implements SttStream {
       case "resource_exhausted":
       case "session_time_limit_exceeded":
       case "unaccepted_terms":
-      case "insufficient_audio_activity":
-        this.handlers.onError(
-          `ELEVENLABS_${type.toUpperCase()}`,
-          String(data.error ?? data.message ?? type),
+      case "insufficient_audio_activity": {
+        const detail = String(
+          data.error ??
+            data.message ??
+            data.detail ??
+            data.error_message ??
+            type,
         );
+        this.handlers.onError(`ELEVENLABS_${type.toUpperCase()}`, detail);
         break;
+      }
       default:
         break;
     }
@@ -187,6 +241,7 @@ class ElevenLabsSttStream implements SttStream {
   write(meta: SttWriteMeta): void {
     if (this.closed) return;
     this.sampleRate = meta.sampleRate;
+    if (!this.everOpened) this.connect();
     if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) {
       // Bound memory: keep ~3s of 16k PCM chunks
       this.queue.push(meta);
@@ -201,6 +256,7 @@ class ElevenLabsSttStream implements SttStream {
     if (event === "speech_start" || event === "ptt_down") {
       this.utteranceStartMs = Date.now();
       this.firstChunkSent = false;
+      if (!this.everOpened) this.connect();
       return;
     }
     if (event === "speech_end" || event === "ptt_up") {
@@ -210,6 +266,7 @@ class ElevenLabsSttStream implements SttStream {
 
   commit(): void {
     if (this.closed) return;
+    if (!this.everOpened) return;
     if (!this.ready || this.ws?.readyState !== WebSocket.OPEN) {
       this.pendingCommit = true;
       return;
@@ -220,6 +277,10 @@ class ElevenLabsSttStream implements SttStream {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     try {
       if (this.ready) this.sendCommit();
     } catch {
@@ -246,8 +307,6 @@ class ElevenLabsSttStream implements SttStream {
       commit,
       sample_rate: meta.sampleRate,
     };
-    // previous_text only valid on first chunk — seed with resolution domain later via SpeechSession.
-    void this.firstChunkSent;
     if (!this.firstChunkSent) {
       this.firstChunkSent = true;
       payload.previous_text = "High school debate round.";
