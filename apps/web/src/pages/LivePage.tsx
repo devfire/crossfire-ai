@@ -43,7 +43,15 @@ export function LivePage() {
     if (!id) return;
 
     const live = new LiveRoundSocket(id, {
-      onStatus: setConn,
+      onStatus: (s) => {
+        setConn(s);
+        if (s === "live") setError(null);
+        if (s === "offline") {
+          setError(
+            "Live socket offline after repeated reconnect attempts — restart the API, then click Reconnect.",
+          );
+        }
+      },
       onMessage: (msg: ServerMessage) => {
         switch (msg.type) {
           case "round.snapshot":
@@ -142,7 +150,22 @@ export function LivePage() {
         <Link to="/" className="link">
           ← Setup
         </Link>
-        <span className={conn === "live" ? "pill ok" : "pill"}>{conn}</span>
+        <span
+          className={
+            conn === "live"
+              ? "pill ok"
+              : conn === "offline"
+                ? "pill bad"
+                : "pill"
+          }
+        >
+          {conn}
+        </span>
+        {conn === "offline" && (
+          <button type="button" className="linkish" onClick={() => socket?.reconnect()}>
+            Reconnect
+          </button>
+        )}
         <span
           className={
             micLive ? "pill ok" : mic.state.status === "error" ? "pill bad" : "pill"

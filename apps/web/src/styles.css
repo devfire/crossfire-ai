@@ -194,6 +194,22 @@ button:disabled {
   color: var(--bad);
 }
 
+button.linkish {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 0.2rem 0.75rem;
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+button.linkish:hover {
+  border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
+}
+
 .muted-pill {
   color: var(--muted);
   max-width: 100%;
