@@ -35,8 +35,16 @@ export type MicCaptureOptions = {
   pushToTalk?: boolean;
   /** Energy threshold for speech_start / speech_end marks (0..1). */
   speechThreshold?: number;
-  /** Emit speech_end after this many silent frames while was speaking. */
+  /**
+   * Emit speech_end after this many silent frames while was speaking.
+   * ~12 frames × ~85ms ≈ 1.0s debounce (less thrash than 8).
+   */
   silenceFramesToEnd?: number;
+  /**
+   * If true, only emit audio.chunk while energy-VAD thinks we are speaking
+   * (after speech_start, until speech_end). Cuts silence / STT bill.
+   */
+  gateChunksOnVad?: boolean;
 };
 
 /**
@@ -48,6 +56,7 @@ export class MicCapture {
   private context: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
   private processor: ScriptProcessorNode | null = null;
+  private gain: GainNode | null = null;
   private seq = 0;
   private speaking = false;
   private silentFrames = 0;
@@ -56,6 +65,7 @@ export class MicCapture {
   private readonly pushToTalk: boolean;
   private readonly speechThreshold: number;
   private readonly silenceFramesToEnd: number;
+  private readonly gateChunksOnVad: boolean;
 
   constructor(
     private readonly handlers: MicCaptureHandlers,
@@ -63,7 +73,8 @@ export class MicCapture {
   ) {
     this.pushToTalk = opts.pushToTalk ?? false;
     this.speechThreshold = opts.speechThreshold ?? 0.02;
-    this.silenceFramesToEnd = opts.silenceFramesToEnd ?? 8;
+    this.silenceFramesToEnd = opts.silenceFramesToEnd ?? 12;
+    this.gateChunksOnVad = opts.gateChunksOnVad ?? true;
   }
 
   get isLive(): boolean {
@@ -114,18 +125,17 @@ export class MicCapture {
     this.processor.onaudioprocess = (ev) => this.onAudio(ev);
 
     // Keep processor alive; mute destination so we don't echo.
-    const gain = this.context.createGain();
-    gain.gain.value = 0;
+    this.gain = this.context.createGain();
+    this.gain.gain.value = 0;
     this.source.connect(this.processor);
-    this.processor.connect(gain);
-    gain.connect(this.context.destination);
+    this.processor.connect(this.gain);
+    this.gain.connect(this.context.destination);
 
     this.muted = false;
+    this.speaking = false;
+    this.silentFrames = 0;
     this.handlers.onStatus("live");
-    if (!this.pushToTalk) {
-      this.handlers.onMark("speech_start");
-      this.speaking = true;
-    }
+    // Do **not** force speech_start on open — wait for energy (or PTT).
   }
 
   setMuted(muted: boolean): void {
@@ -159,6 +169,7 @@ export class MicCapture {
     }
     this.processor?.disconnect();
     this.source?.disconnect();
+    this.gain?.disconnect();
     void this.context?.close();
     if (this.stream) {
       for (const track of this.stream.getAudioTracks()) {
@@ -167,6 +178,7 @@ export class MicCapture {
     }
     this.processor = null;
     this.source = null;
+    this.gain = null;
     this.context = null;
     this.stream = null;
     this.seq = 0;
@@ -206,6 +218,11 @@ export class MicCapture {
     } else if (this.pttHeld && !this.speaking && rms >= this.speechThreshold) {
       this.speaking = true;
       this.handlers.onMark("speech_start");
+    }
+
+    // Skip PCM upload while not speaking (open-mic VAD gate).
+    if (this.gateChunksOnVad && !this.speaking) {
+      return;
     }
 
     const down = downsampleToRate(

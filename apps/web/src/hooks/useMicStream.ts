@@ -50,6 +50,7 @@ export function useMicStream(socket: LiveRoundSocket | null) {
         onStatus: (status) => setState((s) => ({ ...s, status })),
         onLocalLevel: (localRms) => setState((s) => ({ ...s, localRms })),
         onChunk: (chunk) => {
+          // LiveRoundSocket drops silently while reconnecting (isOpen false).
           socket.send({
             type: "audio.chunk",
             seq: chunk.seq,
@@ -64,7 +65,12 @@ export function useMicStream(socket: LiveRoundSocket | null) {
         onError: (message) =>
           setState((s) => ({ ...s, error: message, status: "error" })),
       },
-      { pushToTalk: false },
+      {
+        pushToTalk: false,
+        // Debounced VAD; silence frames ≈ 1s before speech_end; no PCM while silent.
+        silenceFramesToEnd: 12,
+        gateChunksOnVad: true,
+      },
     );
     micRef.current = mic;
     await mic.start();
