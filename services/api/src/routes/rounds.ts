@@ -1,11 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { FORMATS } from "@crossfire/contracts";
+import { config } from "../config.js";
 import {
   debateEngine,
   IllegalActionError,
   RoundNotFoundError,
 } from "../debate/engine.js";
+import { activeSttProviderId } from "../speech/stt/index.js";
 import { liveHub } from "../ws/hub.js";
 
 const createBody = z.object({
@@ -32,7 +34,15 @@ const actionBody = z.object({
 });
 
 export async function registerRoundRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/health", async () => ({ ok: true, service: "crossfire-api" }));
+  app.get("/health", async () => ({
+    ok: true,
+    service: "crossfire-api",
+    stt: {
+      configured: config.sttProvider,
+      active: activeSttProviderId(),
+      elevenLabsKeyPresent: Boolean(config.elevenLabsApiKey),
+    },
+  }));
 
   app.get("/v1/formats", async () => ({
     formats: Object.values(FORMATS).map((f) => ({

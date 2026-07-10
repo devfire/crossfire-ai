@@ -15,12 +15,21 @@ export function SetupPage() {
   const [affLabel, setAffLabel] = useState("Aff");
   const [negLabel, setNegLabel] = useState("Neg");
   const [apiOk, setApiOk] = useState<boolean | null>(null);
+  const [sttLabel, setSttLabel] = useState<string>("…");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     void (async () => {
-      setApiOk(await healthCheck());
+      const health = await healthCheck();
+      setApiOk(health?.ok === true);
+      if (health?.stt) {
+        setSttLabel(`${health.stt.active}${health.stt.configured !== health.stt.active ? ` (cfg ${health.stt.configured})` : ""}`);
+      } else if (health) {
+        setSttLabel("unknown");
+      } else {
+        setSttLabel("offline");
+      }
       try {
         setFormats(await fetchFormats());
       } catch (e) {
@@ -61,6 +70,7 @@ export function SetupPage() {
           <span className={apiOk ? "pill ok" : apiOk === false ? "pill bad" : "pill"}>
             API {apiOk === null ? "…" : apiOk ? "reachable" : "down"}
           </span>
+          <span className="pill muted-pill">STT: {sttLabel}</span>
           <span className="pill muted-pill">{apiBaseUrl}</span>
           <span className="pill muted-pill">{wsBaseUrl}</span>
         </div>

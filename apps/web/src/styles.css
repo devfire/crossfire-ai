@@ -270,3 +270,7 @@ h2 {
   color: var(--accent);
   font-style: italic;
 }
+
+.transcript .final-line {
+  margin-bottom: 0.4rem;
+}

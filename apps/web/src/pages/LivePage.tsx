@@ -251,12 +251,16 @@ export function LivePage() {
         <div className="card">
           <h2>Live transcript</h2>
           <p className="muted small">
-            Partials/finals will stream from STT. Pipe is ready; content appears
-            after the speech gateway is connected.
+            Server STT → <code>transcript.partial</code> /{" "}
+            <code>transcript.final</code>. Default provider is mock (no key).
+            Set <code>STT_PROVIDER=elevenlabs</code> +{" "}
+            <code>ELEVENLABS_API_KEY</code> on the API for Scribe realtime.
           </p>
           <div className="transcript">
             {finals.map((line) => (
-              <div key={line.id}>{line.text}</div>
+              <div key={line.id} className="final-line">
+                {line.text}
+              </div>
             ))}
             {partial ? (
               <div className="partial">{partial}</div>
@@ -264,7 +268,7 @@ export function LivePage() {
               !finals.length && (
                 <span className="muted">
                   {micLive
-                    ? "Audio streaming — waiting for STT…"
+                    ? "Audio streaming — listening for transcript…"
                     : "Enable mic to start the audio path"}
                 </span>
               )

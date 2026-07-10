@@ -52,9 +52,15 @@ Example rule:
 }
 ```
 
+## Speech pipeline
+
+Mic (SPA) → `audio.chunk` → `SpeechSession` → `SttProvider` (`mock` | `elevenlabs`) → `transcript.*`.
+
+See [`stt-elevenlabs.md`](./stt-elevenlabs.md).
+
 ## Next modules
 
-1. Mic capture → `audio.chunk` on live WS  
-2. Speech gateway (Deepgram etc.) → `transcript.partial/final`  
-3. Claim extract + coach stream  
-4. Persist rounds (Postgres) when leaving in-memory MVP  
+1. Claim extract + coach stream (LLM)  
+2. ElevenLabs TTS for spar mode  
+3. Persist rounds (Postgres) when leaving in-memory MVP  
+4. Optional Deepgram STT adapter for bake-off  

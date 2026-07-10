@@ -56,11 +56,19 @@ export async function postAction(
   return data.round;
 }
 
-export async function healthCheck(): Promise<boolean> {
+export type HealthInfo = {
+  ok: boolean;
+  stt?: {
+    configured: string;
+    active: string;
+    elevenLabsKeyPresent: boolean;
+  };
+};
+
+export async function healthCheck(): Promise<HealthInfo | null> {
   try {
-    const data = await request<{ ok: boolean }>("/health");
-    return data.ok === true;
+    return await request<HealthInfo>("/health");
   } catch {
-    return false;
+    return null;
   }
 }

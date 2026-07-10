@@ -70,8 +70,19 @@ API is **not** powered by Amplify Hosting — deploy the Docker image from `serv
 | `npm run build:web` | Amplify / static output in `apps/web/dist` |
 | `npm run typecheck` | all workspaces |
 
+## Speech-to-text
+
+Mic audio streams to the API as `audio.chunk`. The API runs a pluggable STT provider:
+
+| `STT_PROVIDER` | Behavior |
+|----------------|----------|
+| `mock` (default) | Fake debate partials/finals — no cloud key |
+| `elevenlabs` | ElevenLabs Scribe v2 Realtime (`ELEVENLABS_API_KEY`) |
+
+Details: [`docs/stt-elevenlabs.md`](docs/stt-elevenlabs.md).
+
 ## Next
 
-1. Wire streaming STT behind `audio.chunk` WS events  
-2. Claim extraction + coach stream  
+1. Claim extraction + coach stream (LLM)  
+2. ElevenLabs TTS for spar mode  
 3. Container deploy for API to AWS  

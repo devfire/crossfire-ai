@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import {
   TARGET_PCM_SAMPLE_RATE,
   type ClientMessage,
+  type Utterance,
 } from "@crossfire/contracts";
+import { getSttProvider, type SttStream } from "./stt/index.js";
 
 export interface AudioIngestResult {
   lastSeq: number;
@@ -9,30 +12,68 @@ export interface AudioIngestResult {
   bytes: number;
   rms: number;
   speaking: boolean;
-  /** True when caller should emit audio.ack on the wire. */
   shouldAck: boolean;
+  /** PCM payload for STT pipeline (set on audio.chunk only). */
+  pcm?: Buffer;
+  dataBase64?: string;
+  sampleRate?: number;
+  seq?: number;
+}
+
+export interface TranscriptSink {
+  onPartial: (text: string, tMs: number) => void;
+  onFinal: (utterance: Utterance) => void;
+  onError: (code: string, message: string) => void;
 }
 
 /**
- * Per-WS-connection speech ingest path.
- * STT vendor integrates here later; today we validate PCM and surface metrics.
+ * Per-WS-connection speech ingest + STT.
+ * Validates PCM, meters RMS, and forwards to the configured SttProvider.
  */
 export class SpeechSession {
   private chunks = 0;
   private bytes = 0;
   private lastSeq = 0;
   private speaking = false;
-  private chunksSinceAck = 0;
   private lastRms = 0;
+  private stt: SttStream | null = null;
+  private phaseId: string | null = null;
+  private tOffsetMs = Date.now();
 
-  /** Decode / validate one client audio message. */
-  handle(msg: Extract<ClientMessage, { type: "audio.chunk" | "audio.mark" }>): AudioIngestResult {
+  constructor(private readonly sink: TranscriptSink) {
+    const provider = getSttProvider();
+    this.stt = provider.open({
+      onPartial: (p) => this.sink.onPartial(p.text, p.tMs),
+      onFinal: (f) => {
+        const utterance: Utterance = {
+          id: randomUUID(),
+          phaseId: this.phaseId,
+          text: f.text,
+          t0Ms: f.t0Ms - this.tOffsetMs,
+          t1Ms: f.t1Ms - this.tOffsetMs,
+          isFinal: true,
+        };
+        this.sink.onFinal(utterance);
+      },
+      onError: (code, message) => this.sink.onError(code, message),
+    });
+  }
+
+  setPhaseId(phaseId: string | null): void {
+    this.phaseId = phaseId;
+  }
+
+  /** Decode / validate one client audio message and drive STT. */
+  handle(
+    msg: Extract<ClientMessage, { type: "audio.chunk" | "audio.mark" }>,
+  ): AudioIngestResult {
     if (msg.type === "audio.mark") {
       if (msg.event === "speech_start" || msg.event === "ptt_down") {
         this.speaking = true;
       } else if (msg.event === "speech_end" || msg.event === "ptt_up") {
         this.speaking = false;
       }
+      this.stt?.mark(msg.event);
       return {
         lastSeq: this.lastSeq,
         chunks: this.chunks,
@@ -49,7 +90,11 @@ export class SpeechSession {
         `Only pcm_s16le is supported (got ${msg.codec})`,
       );
     }
-    if (!Number.isFinite(msg.sampleRate) || msg.sampleRate < 8_000 || msg.sampleRate > 48_000) {
+    if (
+      !Number.isFinite(msg.sampleRate) ||
+      msg.sampleRate < 8_000 ||
+      msg.sampleRate > 48_000
+    ) {
       throw new SpeechIngestError(
         "BAD_SAMPLE_RATE",
         `sampleRate out of range: ${msg.sampleRate}`,
@@ -73,7 +118,6 @@ export class SpeechSession {
       throw new SpeechIngestError("CHUNK_TOO_LARGE", "audio chunk exceeds 64KiB");
     }
 
-    // Soft preference for 16k; still accept native rates for later resample on STT edge.
     void TARGET_PCM_SAMPLE_RATE;
 
     const rms = computePcmS16leRms(pcm);
@@ -81,16 +125,17 @@ export class SpeechSession {
     this.bytes += pcm.byteLength;
     this.lastSeq = msg.seq;
     this.lastRms = rms;
-    this.chunksSinceAck += 1;
 
-    // Auto-mark speaking on energy if client didn't send marks.
     if (rms > 0.02) {
       this.speaking = true;
     }
 
-    // Ack every chunk for responsive meters (small JSON).
-    const shouldAck = true;
-    this.chunksSinceAck = 0;
+    this.stt?.write({
+      seq: msg.seq,
+      sampleRate: msg.sampleRate,
+      dataBase64: msg.data,
+      pcm,
+    });
 
     return {
       lastSeq: this.lastSeq,
@@ -98,8 +143,22 @@ export class SpeechSession {
       bytes: this.bytes,
       rms: this.lastRms,
       speaking: this.speaking,
-      shouldAck,
+      shouldAck: true,
+      pcm,
+      dataBase64: msg.data,
+      sampleRate: msg.sampleRate,
+      seq: msg.seq,
     };
+  }
+
+  /** Force STT commit (e.g. end of timed speech). */
+  commitTranscript(): void {
+    this.stt?.commit();
+  }
+
+  close(): void {
+    this.stt?.close();
+    this.stt = null;
   }
 
   snapshot(): Omit<AudioIngestResult, "shouldAck"> {
@@ -131,7 +190,6 @@ export function decodeBase64ToBuffer(b64: string): Buffer {
   }
 }
 
-/** RMS normalized roughly to 0..1 for int16 PCM mono. */
 export function computePcmS16leRms(pcm: Buffer): number {
   const samples = pcm.byteLength / 2;
   if (samples === 0) return 0;

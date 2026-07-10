@@ -10,6 +10,7 @@ import {
   RoundNotFoundError,
 } from "../debate/engine.js";
 import { SpeechIngestError, SpeechSession } from "../speech/session.js";
+import { activeSttProviderId } from "../speech/stt/index.js";
 import { liveHub } from "../ws/hub.js";
 
 const ROUND_ACTIONS = new Set<RoundActionName>([
@@ -33,7 +34,6 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
     { websocket: true },
     (socket, req) => {
       const roundId = req.params.id;
-      const speech = new SpeechSession();
 
       let state;
       try {
@@ -52,6 +52,34 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
         throw e;
       }
 
+      const speech = new SpeechSession({
+        onPartial: (text, tMs) => {
+          liveHub.send(socket, {
+            type: "transcript.partial",
+            eventSeq: liveHub.nextSeq(roundId),
+            text,
+            t: tMs,
+          });
+        },
+        onFinal: (utterance) => {
+          // Broadcast finals so any remote coach UI also sees them.
+          liveHub.broadcast(roundId, {
+            type: "transcript.final",
+            eventSeq: liveHub.nextSeq(roundId),
+            utterance,
+          });
+        },
+        onError: (code, message) => {
+          liveHub.send(socket, {
+            type: "error",
+            eventSeq: liveHub.nextSeq(roundId),
+            code,
+            message,
+          });
+        },
+      });
+      speech.setPhaseId(state.phaseId);
+
       const unsubscribe = liveHub.subscribe(roundId, socket);
 
       liveHub.send(socket, {
@@ -68,6 +96,7 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
       const tick = setInterval(() => {
         try {
           const current = debateEngine.get(roundId);
+          speech.setPhaseId(current.phaseId);
           liveHub.send(socket, {
             type: "clock.tick",
             eventSeq: liveHub.nextSeq(roundId),
@@ -124,6 +153,7 @@ export async function registerLiveRoutes(app: FastifyInstance): Promise<void> {
 
       socket.on("close", () => {
         clearInterval(tick);
+        speech.close();
         unsubscribe();
       });
     },
@@ -165,7 +195,7 @@ function handleClientMessage(
           type: "error",
           eventSeq: liveHub.nextSeq(roundId),
           code: "NOT_IMPLEMENTED",
-          message: "correct_transcript requires speech pipeline",
+          message: "correct_transcript persistence not yet implemented",
         });
         return;
       }
@@ -189,10 +219,17 @@ function handleClientMessage(
         });
         return;
       }
+
+      // Flush STT when a timed speech ends.
+      if (msg.name === "end_speech" || msg.name === "complete_round") {
+        speech.commitTranscript();
+      }
+
       const round = debateEngine.apply(roundId, msg.name, {
         side: "side" in msg ? msg.side : undefined,
         ms: "ms" in msg ? msg.ms : undefined,
       });
+      speech.setPhaseId(round.phaseId);
       liveHub.snapshot(roundId, round);
       break;
     }
@@ -201,7 +238,6 @@ function handleClientMessage(
     case "audio.mark": {
       const result = speech.handle(msg);
       if (result.shouldAck) {
-        // Ack only to the producer socket (not broadcast to other viewers).
         liveHub.send(socket, {
           type: "audio.ack",
           eventSeq: liveHub.nextSeq(roundId),
@@ -225,3 +261,6 @@ function handleClientMessage(
     }
   }
 }
+
+// touch import so tree doesn't drop helper in some bundlers
+void activeSttProviderId;
