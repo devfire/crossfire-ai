@@ -2,7 +2,7 @@
 
 High-school debate assistant for Public Forum, Lincoln–Douglas, and Policy. Live mic capture, low-latency speech-to-text, format-aware clocks and prep, and (next) streaming coach feedback — without putting AI keys or debate authority in the browser.
 
-**Status:** localhost MVP. Rounds are in-memory; STT is mock by default or ElevenLabs Scribe when configured. LLM coach and TTS are not wired yet.
+**Status:** localhost MVP. Rounds are in-memory; STT is mock by default, or ElevenLabs Scribe / Amazon Nova 2 Sonic when configured. LLM coach and TTS are not wired yet.
 
 ---
 
@@ -79,11 +79,13 @@ Backend (server only — **never** `VITE_*`):
 |----------|---------|---------|
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | Bind |
 | `CORS_ORIGINS` | localhost:5173 | Comma-separated |
-| `STT_PROVIDER` | `mock` | `mock` \| `elevenlabs` |
+| `STT_PROVIDER` | `mock` | `mock` \| `elevenlabs` \| `nova-sonic` |
 | `ELEVENLABS_API_KEY` | — | Required for real STT |
+| `NOVA_SONIC_REGION` | `us-east-1` | AWS Region for Nova 2 Sonic |
+| `NOVA_SONIC_MODEL` | `amazon.nova-2-sonic-v1:0` | Amazon Bedrock model ID |
 | `ROUND_*` | see `.env.example` | Idle TTL / max rounds / sweep |
 
-Details: [`docs/stt-elevenlabs.md`](docs/stt-elevenlabs.md), [`docs/architecture.md`](docs/architecture.md).
+Details: [`docs/stt-elevenlabs.md`](docs/stt-elevenlabs.md), [`docs/stt-nova-sonic.md`](docs/stt-nova-sonic.md), [`docs/architecture.md`](docs/architecture.md).
 
 ---
 
@@ -116,7 +118,7 @@ One 1 Hz timer per room fans out `clock.tick`. Those ticks **advance** room se
 - Audio accepted only when the round is **live** with an active phase.  
 - Client VAD: PCM uploaded while speaking; debounced `speech_end` (~1 s silence).  
 - **First writer owns the mic** for the round (`MIC_TAKEN` for a second baseURL tab that streams).  
-- STT is **lazy** (no ElevenLabs socket for pure projector tabs).  
+- STT is **lazy** (no vendor stream for pure projector tabs).  
 - Mock STT only invents debate text after energy — silence does not pollute demos.
 
 ### 7. In-memory rounds don’t live forever
@@ -125,7 +127,7 @@ Long `npm run dev:api` sessions used to accumulate abandoned setup rounds and hu
 
 ### 8. Vendor adapters stay behind one interface
 
-`SttProvider` (`mock` | `elevenlabs`) is swappable; the engine never imports ElevenLabs. Future coach/TTS should follow the same pattern. Keys stay on the API.
+`SttProvider` (`mock` | `elevenlabs` | `nova-sonic`) is swappable; the engine never imports vendor SDKs. Future coach/TTS should follow the same pattern. Keys and AWS credentials stay on the API.
 
 ### 9. No long-term raw audio by default
 

@@ -3,7 +3,7 @@
  * FE never sees this — only transcript.* WS events.
  */
 
-export type SttProviderId = "mock" | "elevenlabs";
+export type SttProviderId = "mock" | "elevenlabs" | "nova-sonic";
 
 export interface SttWriteMeta {
   seq: number;

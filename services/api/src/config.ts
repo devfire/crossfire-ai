@@ -45,7 +45,8 @@ function env(name: string, fallback?: string): string {
 }
 
 const sttRaw = env("STT_PROVIDER", "mock").toLowerCase();
-const sttProvider = sttRaw === "elevenlabs" ? "elevenlabs" : "mock";
+const sttProvider =
+  sttRaw === "elevenlabs" || sttRaw === "nova-sonic" ? sttRaw : "mock";
 
 function envInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -68,11 +69,13 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
   logLevel: env("LOG_LEVEL", "info"),
-  sttProvider: sttProvider as "mock" | "elevenlabs",
+  sttProvider: sttProvider as "mock" | "elevenlabs" | "nova-sonic",
   elevenLabsApiKey: process.env.ELEVENLABS_API_KEY?.trim() || "",
   elevenLabsWsUrl: env("ELEVENLABS_WS_URL", "wss://api.elevenlabs.io"),
   elevenLabsSttModel: env("ELEVENLABS_STT_MODEL", "scribe_v2_realtime"),
   elevenLabsSttLanguage: env("ELEVENLABS_STT_LANGUAGE", "en"),
+  novaSonicRegion: env("NOVA_SONIC_REGION", "us-east-1"),
+  novaSonicModel: env("NOVA_SONIC_MODEL", "amazon.nova-2-sonic-v1:0"),
   /** Drop idle setup/live/paused rounds after this idle time (default 2h). 0 = off. */
   roundIdleTtlMs: envInt("ROUND_IDLE_TTL_MS", 2 * 60 * 60_000),
   /** Drop completed rounds after this idle time (default 30m). 0 = off. */

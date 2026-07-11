@@ -1,11 +1,13 @@
 import { config } from "../../config.js";
 import { ElevenLabsSttProvider } from "./elevenlabs.js";
 import { MockSttProvider } from "./mock.js";
+import { NovaSonicSttProvider } from "./novaSonic.js";
 import type { SttProvider, SttProviderId } from "./types.js";
 
 export type { SttProvider, SttStream, SttProviderId, SttStreamHandlers } from "./types.js";
 export { MockSttProvider } from "./mock.js";
 export { ElevenLabsSttProvider } from "./elevenlabs.js";
+export { NovaSonicSttProvider } from "./novaSonic.js";
 
 let cached: SttProvider | null = null;
 
@@ -28,6 +30,14 @@ export function getSttProvider(): SttProvider {
       modelId: config.elevenLabsSttModel,
       languageCode: config.elevenLabsSttLanguage,
       commitStrategy: "manual",
+    });
+    return cached;
+  }
+
+  if (requested === "nova-sonic") {
+    cached = new NovaSonicSttProvider({
+      region: config.novaSonicRegion,
+      modelId: config.novaSonicModel,
     });
     return cached;
   }

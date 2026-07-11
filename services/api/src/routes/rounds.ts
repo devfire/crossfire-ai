@@ -45,6 +45,7 @@ export async function registerRoundRoutes(app: FastifyInstance): Promise<void> {
       configured: config.sttProvider,
       active: activeSttProviderId(),
       elevenLabsKeyPresent: Boolean(config.elevenLabsApiKey),
+      novaSonicConfigured: Boolean(config.novaSonicRegion && config.novaSonicModel),
     },
     memory: {
       rounds: debateEngine.stats(),

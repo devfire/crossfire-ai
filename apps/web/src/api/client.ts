@@ -62,6 +62,7 @@ export type HealthInfo = {
     configured: string;
     active: string;
     elevenLabsKeyPresent: boolean;
+    novaSonicConfigured: boolean;
   };
 };
 
