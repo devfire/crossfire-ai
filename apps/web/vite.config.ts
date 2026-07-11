@@ -24,6 +24,8 @@ export default defineConfig(({ mode }) => {
         "/v1": {
           target: apiTarget,
           changeOrigin: true,
+          // Live round WS uses the same /v1 path when FE opts into same-origin.
+          ws: true,
         },
         "/health": {
           target: apiTarget,

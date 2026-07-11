@@ -274,6 +274,27 @@ export class LiveHub {
       this.stopClockTimer(roundId);
     }
   }
+
+  /**
+   * Drop every subscriber and leave timers/history for `app.close()` path.
+   * Force-close sockets so Node's event loop can exit under `tsx watch` restarts
+   * (open WS clients otherwise keep the process alive past SIGTERM).
+   */
+  disconnectAll(code = 1001, reason = "server shutting down"): void {
+    for (const c of [...this.clients]) {
+      try {
+        c.socket.close(code, reason);
+      } catch {
+        try {
+          c.socket.terminate();
+        } catch {
+          /* already dead */
+        }
+      }
+    }
+    this.clients.clear();
+    this.stopAllTimers();
+  }
 }
 
 export const liveHub = new LiveHub();

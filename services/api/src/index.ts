@@ -45,8 +45,9 @@ async function main(): Promise<void> {
     `Crossfire API listening on http://${config.host}:${config.port}`,
   );
 
+  let sweepTimer: ReturnType<typeof setInterval> | null = null;
   if (config.roundSweepIntervalMs > 0) {
-    const timer = setInterval(() => {
+    sweepTimer = setInterval(() => {
       const { evicted } = debateEngine.sweep();
       if (evicted.length > 0) {
         app.log.info(
@@ -55,8 +56,29 @@ async function main(): Promise<void> {
         );
       }
     }, config.roundSweepIntervalMs);
-    if (typeof timer === "object" && "unref" in timer) timer.unref();
+    if (typeof sweepTimer === "object" && "unref" in sweepTimer) {
+      sweepTimer.unref();
+    }
   }
+
+  // tsx watch / container stop: release port + WS clients promptly so restarts
+  // aren't stuck in "Process hasn't exited. Killing process...".
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    app.log.info({ signal }, "shutting down");
+    if (sweepTimer) clearInterval(sweepTimer);
+    liveHub.disconnectAll();
+    try {
+      await app.close();
+    } catch (err) {
+      app.log.error({ err }, "error during close");
+    }
+    process.exit(0);
+  };
+  process.once("SIGINT", () => void shutdown("SIGINT"));
+  process.once("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
 main().catch((err) => {

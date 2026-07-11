@@ -107,20 +107,49 @@ export class LiveRoundSocket {
     this.attempt = 0;
     const ws = this.ws;
     this.ws = null;
-    ws?.close();
+    if (ws) this.abandonSocket(ws);
     this.handlers.onStatus("closed");
+  }
+
+  /** Detach handlers; only call close() once the socket has left CONNECTING. */
+  private abandonSocket(ws: WebSocket): void {
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    // CONNECTING + close() → Chrome console error (harmless but scary).
+    // Wait for open/error then close, or close if already open/closing.
+    if (ws.readyState === WebSocket.CONNECTING) {
+      const finish = () => {
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+      };
+      ws.addEventListener("open", finish, { once: true });
+      ws.addEventListener("error", finish, { once: true });
+      return;
+    }
+    if (
+      ws.readyState === WebSocket.OPEN ||
+      ws.readyState === WebSocket.CLOSING
+    ) {
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   private openSocket(status: LiveConnStatus): void {
     // Drop any prior socket without treating its close as a new failure.
+    // Prefer abandon over close() while CONNECTING — browsers log a noisy
+    // console error for "WebSocket is closed before the connection is
+    // established" on React StrictMode remount and reconnect races.
     if (this.ws) {
-      const prev = this.ws;
-      this.ws = null;
-      prev.onopen = null;
-      prev.onmessage = null;
-      prev.onerror = null;
-      prev.onclose = null;
-      prev.close();
+      this.abandonSocket(this.ws);
     }
 
     this.handlers.onStatus(status);
