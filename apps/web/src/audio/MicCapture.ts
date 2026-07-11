@@ -8,6 +8,23 @@ import {
   downsampleToRate,
   floatTo16BitPCM,
 } from "./pcm";
+import {
+  PCM_CAPTURE_PROCESSOR_NAME,
+  PCM_CAPTURE_WORKLET_SOURCE,
+} from "./pcmCaptureWorkletSource";
+
+/** One Blob URL per page load — AudioWorklet registers processors once per context. */
+let workletModuleUrl: string | null = null;
+
+function pcmCaptureWorkletUrl(): string {
+  if (!workletModuleUrl) {
+    const blob = new Blob([PCM_CAPTURE_WORKLET_SOURCE], {
+      type: "application/javascript",
+    });
+    workletModuleUrl = URL.createObjectURL(blob);
+  }
+  return workletModuleUrl;
+}
 
 export type MicStatus =
   | "idle"
@@ -36,8 +53,8 @@ export type MicCaptureOptions = {
   /** Energy threshold for speech_start / speech_end marks (0..1). */
   speechThreshold?: number;
   /**
-   * Emit speech_end after this many silent frames while was speaking.
-   * ~12 frames × ~85ms ≈ 1.0s debounce (less thrash than 8).
+   * Emit speech_end after this many silent *process frames* while was speaking.
+   * A process frame is ~4096 input samples (~85ms @ 48k) so 12 ≈ 1.0s debounce.
    */
   silenceFramesToEnd?: number;
   /**
@@ -47,21 +64,26 @@ export type MicCaptureOptions = {
   gateChunksOnVad?: boolean;
 };
 
+/** Batch AudioWorklet quanta (~128 samples) to match prior ScriptProcessor cadence. */
+const PROCESS_FRAME_SAMPLES = 4096;
+
 /**
  * Browser mic → mono PCM s16le @ 16k → base64 chunks for the live WS path.
- * Uses ScriptProcessor for broad support (AudioWorklet can replace later).
+ * Capture graph: MediaStreamSource → AudioWorkletNode → silent Gain → destination.
  */
 export class MicCapture {
   private stream: MediaStream | null = null;
   private context: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
-  private processor: ScriptProcessorNode | null = null;
+  private worklet: AudioWorkletNode | null = null;
   private gain: GainNode | null = null;
   private seq = 0;
   private speaking = false;
   private silentFrames = 0;
   private pttHeld = false;
   private muted = false;
+  private pendingFrames: Float32Array[] = [];
+  private pendingSamples = 0;
   private readonly pushToTalk: boolean;
   private readonly speechThreshold: number;
   private readonly silenceFramesToEnd: number;
@@ -119,6 +141,16 @@ export class MicCapture {
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
     this.context = new AudioCtx();
+
+    if (!this.context.audioWorklet) {
+      this.teardownGraph();
+      this.handlers.onStatus("unsupported");
+      this.handlers.onError(
+        "AudioWorklet is not available (use a modern browser over HTTPS/localhost)",
+      );
+      return;
+    }
+
     // Auto-start may run without a prior gesture; resume now and again on
     // the first user interaction if the context stays suspended.
     if (this.context.state === "suspended") {
@@ -132,21 +164,54 @@ export class MicCapture {
       this.armGestureResume(this.context);
     }
 
-    this.source = this.context.createMediaStreamSource(this.stream);
-    // 4096 samples ≈ 85ms @ 48k; fine for debate streaming.
-    this.processor = this.context.createScriptProcessor(4096, 1, 1);
-    this.processor.onaudioprocess = (ev) => this.onAudio(ev);
+    try {
+      await this.context.audioWorklet.addModule(pcmCaptureWorkletUrl());
+    } catch (e) {
+      this.teardownGraph();
+      this.handlers.onStatus("error");
+      this.handlers.onError(
+        e instanceof Error
+          ? `Failed to load mic worklet: ${e.message}`
+          : "Failed to load mic worklet",
+      );
+      return;
+    }
 
-    // Keep processor alive; mute destination so we don't echo.
+    this.source = this.context.createMediaStreamSource(this.stream);
+    this.worklet = new AudioWorkletNode(
+      this.context,
+      PCM_CAPTURE_PROCESSOR_NAME,
+      {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 1,
+        channelCountMode: "explicit",
+      },
+    );
+    this.worklet.port.onmessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; samples?: Float32Array };
+      if (data?.type === "frame" && data.samples) {
+        this.onWorkletFrame(data.samples);
+      }
+    };
+    this.worklet.onprocessorerror = () => {
+      this.handlers.onError("Audio worklet processor error");
+      this.handlers.onStatus("error");
+    };
+
+    // Keep the graph alive; mute destination so we don't echo.
     this.gain = this.context.createGain();
     this.gain.gain.value = 0;
-    this.source.connect(this.processor);
-    this.processor.connect(this.gain);
+    this.source.connect(this.worklet);
+    this.worklet.connect(this.gain);
     this.gain.connect(this.context.destination);
 
     this.muted = false;
     this.speaking = false;
     this.silentFrames = 0;
+    this.pendingFrames = [];
+    this.pendingSamples = 0;
     this.handlers.onStatus("live");
     // Do **not** force speech_start on open — wait for energy (or PTT).
   }
@@ -180,8 +245,21 @@ export class MicCapture {
       this.handlers.onMark("speech_end");
       this.speaking = false;
     }
+    this.teardownGraph();
+    this.seq = 0;
+    this.pendingFrames = [];
+    this.pendingSamples = 0;
+    this.handlers.onLocalLevel(0);
+    this.handlers.onStatus("idle");
+  }
+
+  private teardownGraph(): void {
     this.disarmGestureResume();
-    this.processor?.disconnect();
+    if (this.worklet) {
+      this.worklet.port.onmessage = null;
+      this.worklet.onprocessorerror = null;
+      this.worklet.disconnect();
+    }
     this.source?.disconnect();
     this.gain?.disconnect();
     void this.context?.close();
@@ -190,14 +268,11 @@ export class MicCapture {
         track.stop();
       }
     }
-    this.processor = null;
+    this.worklet = null;
     this.source = null;
     this.gain = null;
     this.context = null;
     this.stream = null;
-    this.seq = 0;
-    this.handlers.onLocalLevel(0);
-    this.handlers.onStatus("idle");
   }
 
   private gestureResumeAbort: AbortController | null = null;
@@ -210,8 +285,14 @@ export class MicCapture {
       void ctx.resume().catch(() => undefined);
       this.disarmGestureResume();
     };
-    window.addEventListener("pointerdown", resume, { once: true, signal: ac.signal });
-    window.addEventListener("keydown", resume, { once: true, signal: ac.signal });
+    window.addEventListener("pointerdown", resume, {
+      once: true,
+      signal: ac.signal,
+    });
+    window.addEventListener("keydown", resume, {
+      once: true,
+      signal: ac.signal,
+    });
   }
 
   private disarmGestureResume(): void {
@@ -219,18 +300,43 @@ export class MicCapture {
     this.gestureResumeAbort = null;
   }
 
-  private onAudio(ev: AudioProcessingEvent): void {
+  /** Concatenate worklet quanta until we have a ~ScriptProcessor-sized frame. */
+  private onWorkletFrame(samples: Float32Array): void {
+    this.pendingFrames.push(samples);
+    this.pendingSamples += samples.length;
+    while (this.pendingSamples >= PROCESS_FRAME_SAMPLES) {
+      this.processFrame(this.takePending(PROCESS_FRAME_SAMPLES));
+    }
+  }
+
+  private takePending(n: number): Float32Array {
+    const out = new Float32Array(n);
+    let offset = 0;
+    while (offset < n && this.pendingFrames.length > 0) {
+      const head = this.pendingFrames[0]!;
+      const need = n - offset;
+      if (head.length <= need) {
+        out.set(head, offset);
+        offset += head.length;
+        this.pendingFrames.shift();
+      } else {
+        out.set(head.subarray(0, need), offset);
+        this.pendingFrames[0] = head.subarray(need);
+        offset += need;
+      }
+    }
+    this.pendingSamples -= n;
+    return out;
+  }
+
+  private processFrame(input: Float32Array): void {
     if (this.muted || !this.context) return;
     if (this.pushToTalk && !this.pttHeld) {
       this.handlers.onLocalLevel(0);
       return;
     }
 
-    const input = ev.inputBuffer.getChannelData(0);
-    const inputCopy = new Float32Array(input.length);
-    inputCopy.set(input);
-
-    const rms = computeRms(inputCopy);
+    const rms = computeRms(input);
     this.handlers.onLocalLevel(rms);
 
     // Energy VAD for marks (open mic mode).
@@ -259,7 +365,7 @@ export class MicCapture {
     }
 
     const down = downsampleToRate(
-      inputCopy,
+      input,
       this.context.sampleRate,
       TARGET_PCM_SAMPLE_RATE,
     );
