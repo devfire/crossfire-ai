@@ -63,7 +63,17 @@ export function LivePage() {
   const [flags, setFlags] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const mic = useMicStream(socket);
+  // Open hardware mic as soon as the live socket is up; only upload while the
+  // server accepts audio (live + active phase) to avoid AUDIO_NOT_ALLOWED noise.
+  const canUploadAudio =
+    conn === "live" &&
+    state?.status === "live" &&
+    state.phaseId !== null;
+  const mic = useMicStream(socket, {
+    // Key off conn status (reactive) rather than socket.isOpen alone.
+    autoStart: conn === "live",
+    uploadEnabled: canUploadAudio,
+  });
   const applyAckRef = useRef(mic.applyServerAck);
   const stopMicRef = useRef(mic.stop);
   applyAckRef.current = mic.applyServerAck;
@@ -155,16 +165,6 @@ export function LivePage() {
     };
   }, [id]);
 
-  // If round leaves live, stop the mic so we don't hammer AUDIO_NOT_ALLOWED.
-  useEffect(() => {
-    if (!state) return;
-    const ok = state.status === "live" && state.phaseId !== null;
-    if (!ok && (mic.state.status === "live" || mic.state.status === "muted")) {
-      mic.stop();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only react on status/phase
-  }, [state?.status, state?.phaseId]);
-
   const phaseLabel = useMemo(() => {
     if (!state || state.phaseId === null) return "Not started";
     const format = getFormat(state.format);
@@ -194,10 +194,6 @@ export function LivePage() {
 
   const micLive = mic.state.status === "live";
   const micMuted = mic.state.status === "muted";
-  const canMic =
-    conn === "live" &&
-    state?.status === "live" &&
-    state.phaseId !== null;
   const canPrep =
     state != null && (state.status === "live" || state.status === "paused");
   const canComplete =
@@ -257,38 +253,32 @@ export function LivePage() {
       <section className="card">
         <h2>Microphone</h2>
         <p className="muted small">
-          Captures mono PCM 16‑bit LE @ 16kHz and streams{" "}
-          <code>audio.chunk</code> / <code>audio.mark</code> on the live
-          WebSocket. Server replies with <code>audio.ack</code> and drives STT
-          (<code>mock</code> or <code>elevenlabs</code>). Enable only while the
-          round is <strong>live</strong> with an active phase. One mic owner per
-          round (first client to stream wins).
+          Opens automatically when this page connects. Streams mono PCM 16‑bit
+          LE @ 16kHz as <code>audio.chunk</code> / <code>audio.mark</code> once
+          the round is <strong>live</strong> with an active phase (STT:{" "}
+          <code>mock</code> or <code>elevenlabs</code>). First client to stream
+          owns the mic for the round.
         </p>
         <div className="btn-row">
-          {!micLive && !micMuted ? (
-            <button
-              type="button"
-              disabled={!canMic}
-              title={
-                canMic
-                  ? "Start streaming mic audio"
-                  : "Start the round first (live + phase)"
-              }
-              onClick={() => void mic.start()}
-            >
-              Enable mic
+          <button
+            type="button"
+            disabled={!micLive && !micMuted}
+            onClick={() => mic.setMuted(!micMuted)}
+          >
+            {micMuted ? "Unmute" : "Mute"}
+          </button>
+          {mic.state.status === "error" && (
+            <button type="button" onClick={() => void mic.start()}>
+              Retry mic
             </button>
-          ) : (
-            <>
-              <button type="button" onClick={() => mic.setMuted(!micMuted)}>
-                {micMuted ? "Unmute" : "Mute"}
-              </button>
-              <button type="button" onClick={() => mic.stop()}>
-                Stop mic
-              </button>
-            </>
           )}
         </div>
+        {!canUploadAudio && (micLive || micMuted) && (
+          <p className="muted small">
+            Mic is open — audio uploads start after you press{" "}
+            <strong>Start round</strong>.
+          </p>
+        )}
         <div className="meter-stack">
           <LevelMeter value={mic.state.localRms} label="Local level" />
           <LevelMeter value={mic.state.serverRms} label="Server ack RMS" />
@@ -297,6 +287,7 @@ export function LivePage() {
           <span className="pill">
             chunks {mic.state.serverChunks}
             {mic.state.serverSpeaking ? " · speaking" : ""}
+            {canUploadAudio ? " · uploading" : " · local only"}
           </span>
           <span className="pill">
             {(mic.state.serverBytes / 1024).toFixed(1)} KiB received by API
@@ -387,11 +378,15 @@ export function LivePage() {
             ) : (
               !finals.length && (
                 <span className="muted">
-                  {micLive
+                  {canUploadAudio && micLive
                     ? "Audio streaming — listening for transcript…"
-                    : canMic
-                      ? "Enable mic to start the audio path"
-                      : "Start the round, then enable the mic"}
+                    : micLive || micMuted
+                      ? "Start the round to begin STT"
+                      : mic.state.status === "requesting"
+                        ? "Requesting microphone permission…"
+                        : mic.state.status === "error"
+                          ? "Microphone error — use Retry mic"
+                          : "Waiting for live connection…"}
                 </span>
               )
             )}

@@ -81,6 +81,11 @@ export class MicCapture {
     return this.stream !== null && !this.muted;
   }
 
+  /** True after getUserMedia succeeded (live or muted). */
+  get isAcquired(): boolean {
+    return this.stream !== null;
+  }
+
   async start(): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) {
       this.handlers.onStatus("unsupported");
@@ -114,9 +119,17 @@ export class MicCapture {
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
     this.context = new AudioCtx();
-    // Some browsers suspend until a gesture — we were called from a click.
+    // Auto-start may run without a prior gesture; resume now and again on
+    // the first user interaction if the context stays suspended.
     if (this.context.state === "suspended") {
-      await this.context.resume();
+      try {
+        await this.context.resume();
+      } catch {
+        /* ignore — arm gesture resume below */
+      }
+    }
+    if (this.context.state === "suspended") {
+      this.armGestureResume(this.context);
     }
 
     this.source = this.context.createMediaStreamSource(this.stream);
@@ -167,6 +180,7 @@ export class MicCapture {
       this.handlers.onMark("speech_end");
       this.speaking = false;
     }
+    this.disarmGestureResume();
     this.processor?.disconnect();
     this.source?.disconnect();
     this.gain?.disconnect();
@@ -184,6 +198,25 @@ export class MicCapture {
     this.seq = 0;
     this.handlers.onLocalLevel(0);
     this.handlers.onStatus("idle");
+  }
+
+  private gestureResumeAbort: AbortController | null = null;
+
+  private armGestureResume(ctx: AudioContext): void {
+    this.disarmGestureResume();
+    const ac = new AbortController();
+    this.gestureResumeAbort = ac;
+    const resume = () => {
+      void ctx.resume().catch(() => undefined);
+      this.disarmGestureResume();
+    };
+    window.addEventListener("pointerdown", resume, { once: true, signal: ac.signal });
+    window.addEventListener("keydown", resume, { once: true, signal: ac.signal });
+  }
+
+  private disarmGestureResume(): void {
+    this.gestureResumeAbort?.abort();
+    this.gestureResumeAbort = null;
   }
 
   private onAudio(ev: AudioProcessingEvent): void {
