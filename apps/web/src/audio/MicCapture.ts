@@ -64,9 +64,6 @@ export type MicCaptureOptions = {
   gateChunksOnVad?: boolean;
 };
 
-/** Batch AudioWorklet quanta (~128 samples) to match prior ScriptProcessor cadence. */
-const PROCESS_FRAME_SAMPLES = 4096;
-
 /**
  * Browser mic → mono PCM s16le @ 16k → base64 chunks for the live WS path.
  * Capture graph: MediaStreamSource → AudioWorkletNode → silent Gain → destination.
@@ -82,8 +79,13 @@ export class MicCapture {
   private silentFrames = 0;
   private pttHeld = false;
   private muted = false;
-  private pendingFrames: Float32Array[] = [];
-  private pendingSamples = 0;
+  /**
+   * Bumped on every start()/stop() so an in-flight start() can detect it was
+   * torn down mid-await and abort instead of resurrecting a stale graph.
+   */
+  private generation = 0;
+  /** True while a flush-then-teardown round-trip is in progress. */
+  private stopping = false;
   private readonly pushToTalk: boolean;
   private readonly speechThreshold: number;
   private readonly silenceFramesToEnd: number;
@@ -116,9 +118,12 @@ export class MicCapture {
     }
     if (this.stream) return;
 
+    const gen = ++this.generation;
+    this.stopping = false;
     this.handlers.onStatus("requesting");
+    let stream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -128,6 +133,7 @@ export class MicCapture {
         video: false,
       });
     } catch (e) {
+      if (gen !== this.generation) return;
       this.handlers.onStatus("error");
       this.handlers.onError(
         e instanceof Error ? e.message : "Microphone permission denied",
@@ -135,6 +141,13 @@ export class MicCapture {
       this.stream = null;
       return;
     }
+    // stop() landed while getUserMedia was in flight — release the orphan mic
+    // instead of building a graph nobody references (StrictMode double-mount).
+    if (gen !== this.generation) {
+      for (const track of stream.getAudioTracks()) track.stop();
+      return;
+    }
+    this.stream = stream;
 
     const AudioCtx =
       window.AudioContext ||
@@ -160,6 +173,10 @@ export class MicCapture {
         /* ignore — arm gesture resume below */
       }
     }
+    if (gen !== this.generation) {
+      this.teardownGraph();
+      return;
+    }
     if (this.context.state === "suspended") {
       this.armGestureResume(this.context);
     }
@@ -167,6 +184,10 @@ export class MicCapture {
     try {
       await this.context.audioWorklet.addModule(pcmCaptureWorkletUrl());
     } catch (e) {
+      if (gen !== this.generation) {
+        this.teardownGraph();
+        return;
+      }
       this.teardownGraph();
       this.handlers.onStatus("error");
       this.handlers.onError(
@@ -174,6 +195,10 @@ export class MicCapture {
           ? `Failed to load mic worklet: ${e.message}`
           : "Failed to load mic worklet",
       );
+      return;
+    }
+    if (gen !== this.generation) {
+      this.teardownGraph();
       return;
     }
 
@@ -192,12 +217,16 @@ export class MicCapture {
     this.worklet.port.onmessage = (ev: MessageEvent) => {
       const data = ev.data as { type?: string; samples?: Float32Array };
       if (data?.type === "frame" && data.samples) {
-        this.onWorkletFrame(data.samples);
+        this.processFrame(data.samples);
       }
     };
     this.worklet.onprocessorerror = () => {
-      this.handlers.onError("Audio worklet processor error");
+      // Tear the graph down so the hardware mic is released and useMicStream
+      // sees isAcquired === false, letting Retry rebuild a fresh capture.
+      this.teardownGraph();
+      this.handlers.onLocalLevel(0);
       this.handlers.onStatus("error");
+      this.handlers.onError("Audio worklet processor error");
     };
 
     // Keep the graph alive; mute destination so we don't echo.
@@ -210,8 +239,6 @@ export class MicCapture {
     this.muted = false;
     this.speaking = false;
     this.silentFrames = 0;
-    this.pendingFrames = [];
-    this.pendingSamples = 0;
     this.handlers.onStatus("live");
     // Do **not** force speech_start on open — wait for energy (or PTT).
   }
@@ -241,14 +268,66 @@ export class MicCapture {
   }
 
   stop(): void {
+    this.generation += 1; // abort any in-flight start()
+    if (this.stopping) return;
+    if (this.worklet && this.context) {
+      this.flushThenTeardown();
+      return;
+    }
     if (this.speaking) {
       this.handlers.onMark("speech_end");
       this.speaking = false;
     }
     this.teardownGraph();
+    this.finishStop();
+  }
+
+  /**
+   * Ask the worklet to emit its buffered residual (up to ~1 frame of the last
+   * utterance) and process it before closing the graph, so trailing audio still
+   * reaches STT. Falls back to a hard teardown if the audio thread never answers.
+   */
+  private flushThenTeardown(): void {
+    const worklet = this.worklet;
+    if (!worklet || !this.context) {
+      this.teardownGraph();
+      this.finishStop();
+      return;
+    }
+    this.stopping = true;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const complete = () => {
+      if (done) return;
+      done = true;
+      if (timer !== null) clearTimeout(timer);
+      if (this.speaking) {
+        this.handlers.onMark("speech_end");
+        this.speaking = false;
+      }
+      this.teardownGraph();
+      this.finishStop();
+      this.stopping = false;
+    };
+    worklet.port.onmessage = (ev: MessageEvent) => {
+      const data = ev.data as {
+        type?: string;
+        samples?: Float32Array;
+        final?: boolean;
+      };
+      // Process the residual with VAD/speaking state still intact, then finish
+      // once the worklet's terminal marker arrives.
+      if (data?.type === "frame" && data.samples) {
+        this.processFrame(data.samples);
+      }
+      if (data?.final) complete();
+    };
+    timer = setTimeout(complete, 250);
+    worklet.port.postMessage({ type: "flush" });
+  }
+
+  private finishStop(): void {
     this.seq = 0;
-    this.pendingFrames = [];
-    this.pendingSamples = 0;
     this.handlers.onLocalLevel(0);
     this.handlers.onStatus("idle");
   }
@@ -298,35 +377,6 @@ export class MicCapture {
   private disarmGestureResume(): void {
     this.gestureResumeAbort?.abort();
     this.gestureResumeAbort = null;
-  }
-
-  /** Concatenate worklet quanta until we have a ~ScriptProcessor-sized frame. */
-  private onWorkletFrame(samples: Float32Array): void {
-    this.pendingFrames.push(samples);
-    this.pendingSamples += samples.length;
-    while (this.pendingSamples >= PROCESS_FRAME_SAMPLES) {
-      this.processFrame(this.takePending(PROCESS_FRAME_SAMPLES));
-    }
-  }
-
-  private takePending(n: number): Float32Array {
-    const out = new Float32Array(n);
-    let offset = 0;
-    while (offset < n && this.pendingFrames.length > 0) {
-      const head = this.pendingFrames[0]!;
-      const need = n - offset;
-      if (head.length <= need) {
-        out.set(head, offset);
-        offset += head.length;
-        this.pendingFrames.shift();
-      } else {
-        out.set(head.subarray(0, need), offset);
-        this.pendingFrames[0] = head.subarray(need);
-        offset += need;
-      }
-    }
-    this.pendingSamples -= n;
-    return out;
   }
 
   private processFrame(input: Float32Array): void {
