@@ -54,16 +54,16 @@ Example rule:
 
 ## Speech pipeline
 
-Mic (SPA) → `audio.chunk` → `SpeechSession` → lazy `SttProvider` (`mock` | `elevenlabs`) → `transcript.*`.
+Mic (SPA) → `audio.chunk` → `SpeechSession` → lazy `SttProvider` (`mock` | `elevenlabs` | `nova-sonic`) → `transcript.*`.
 
 Guards:
 - Audio only while round is **live** with an active phase (`allowAudio`)
 - **One mic owner** per round (first socket to stream wins; `MIC_TAKEN` otherwise)
 - Client VAD gates chunks (no silence upload) and debounces `speech_end`
 - Mock STT only invents text when RMS has energy
-- ElevenLabs sockets open on first audio/mark (projector tabs cost nothing) and reconnect with backoff
+- Vendor streams open on first audio/mark (projector tabs cost nothing); ElevenLabs reconnects with backoff
 
-See [`stt-elevenlabs.md`](./stt-elevenlabs.md).
+See [`stt-elevenlabs.md`](./stt-elevenlabs.md) and [`stt-nova-sonic.md`](./stt-nova-sonic.md).
 
 ## Live controls (single write path)
 

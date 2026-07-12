@@ -1,11 +1,13 @@
 import { config } from "../../config.js";
 import { ElevenLabsSttProvider } from "./elevenlabs.js";
 import { MockSttProvider } from "./mock.js";
+import { NovaSonicSttProvider } from "./novaSonic.js";
 import type { SttProvider, SttProviderId } from "./types.js";
 
 export type { SttProvider, SttStream, SttProviderId, SttStreamHandlers } from "./types.js";
 export { MockSttProvider } from "./mock.js";
 export { ElevenLabsSttProvider } from "./elevenlabs.js";
+export { NovaSonicSttProvider } from "./novaSonic.js";
 
 let cached: SttProvider | null = null;
 
@@ -32,10 +34,26 @@ export function getSttProvider(): SttProvider {
     return cached;
   }
 
+  if (requested === "nova-sonic") {
+    cached = new NovaSonicSttProvider({
+      region: config.novaSonicRegion,
+      modelId: config.novaSonicModel,
+    });
+    return cached;
+  }
+
   cached = new MockSttProvider();
   return cached;
 }
 
 export function activeSttProviderId(): SttProviderId {
   return getSttProvider().id;
+}
+
+/**
+ * @internal Test-only: inject a provider (or null to reset) bypassing config.
+ * Lets unit tests pin the mock provider regardless of STT_PROVIDER env.
+ */
+export function setSttProviderForTests(provider: SttProvider | null): void {
+  cached = provider;
 }

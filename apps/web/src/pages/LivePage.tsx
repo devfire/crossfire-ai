@@ -256,8 +256,8 @@ export function LivePage() {
           Opens automatically when this page connects. Streams mono PCM 16‑bit
           LE @ 16kHz as <code>audio.chunk</code> / <code>audio.mark</code> once
           the round is <strong>live</strong> with an active phase (STT:{" "}
-          <code>mock</code> or <code>elevenlabs</code>). First client to stream
-          owns the mic for the round.
+          <code>mock</code>, <code>elevenlabs</code>, or <code>nova-sonic</code>
+          ). First client to stream owns the mic for the round.
         </p>
         <div className="btn-row">
           <button
@@ -365,7 +365,9 @@ export function LivePage() {
             Server STT → <code>transcript.partial</code> /{" "}
             <code>transcript.final</code>. Default provider is mock (no key).
             Set <code>STT_PROVIDER=elevenlabs</code> +{" "}
-            <code>ELEVENLABS_API_KEY</code> on the API for Scribe realtime.
+            <code>ELEVENLABS_API_KEY</code> for Scribe, or{" "}
+            <code>STT_PROVIDER=nova-sonic</code> with AWS credentials for Nova
+            2 Sonic.
           </p>
           <div className="transcript">
             {finals.map((line) => (

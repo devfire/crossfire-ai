@@ -1,10 +1,11 @@
-import { describe, it } from "node:test";
+import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import {
   SpeechSession,
   SpeechIngestError,
   computePcmS16leRms,
 } from "./session.js";
+import { MockSttProvider, setSttProviderForTests } from "./stt/index.js";
 import type { Utterance } from "@crossfire/contracts";
 
 function pcmBase64(samples: number[], amplitude = 16000): string {
@@ -21,6 +22,14 @@ function silentBase64(n = 320): string {
 }
 
 describe("SpeechSession", () => {
+  before(() => {
+    // Pin mock STT regardless of STT_PROVIDER env (e.g. nova-sonic in .env).
+    setSttProviderForTests(new MockSttProvider());
+  });
+  after(() => {
+    setSttProviderForTests(null);
+  });
+
   it("accepts pcm chunk and reports rms/bytes", () => {
     const session = new SpeechSession({
       onPartial: () => {},
