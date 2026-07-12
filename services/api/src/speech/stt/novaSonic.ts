@@ -4,6 +4,7 @@ import {
   type InvokeModelWithBidirectionalStreamInput,
   type InvokeModelWithBidirectionalStreamOutput,
 } from "@aws-sdk/client-bedrock-runtime";
+import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { randomUUID } from "node:crypto";
 import type {
   SttProvider,
@@ -41,7 +42,12 @@ export class NovaSonicSttProvider implements SttProvider {
     private readonly cfg: NovaSonicSttConfig,
     client?: NovaRuntime,
   ) {
-    this.client = client ?? new BedrockRuntimeClient({ region: cfg.region });
+    this.client =
+      client ??
+      new BedrockRuntimeClient({
+        region: cfg.region,
+        credentials: fromNodeProviderChain(),
+      });
   }
 
   open(handlers: SttStreamHandlers): SttStream {
