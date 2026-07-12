@@ -147,8 +147,47 @@ class NovaSonicSttStream implements SttStream {
         },
       },
     });
+    // Nova Sonic requires the first content block to have the SYSTEM role.
+    this.sendSystemContent();
     this.ensureAudioContent(sampleRate);
     void this.startResponseLoop();
+  }
+
+  /**
+   * Sends a minimal SYSTEM text content block. Nova Sonic requires the first
+   * contentStart to carry role=SYSTEM before any USER audio content.
+   */
+  private sendSystemContent(): void {
+    const systemContentName = randomUUID();
+    this.enqueue({
+      event: {
+        contentStart: {
+          promptName: this.promptName,
+          contentName: systemContentName,
+          type: "TEXT",
+          role: "SYSTEM",
+          interactive: false,
+          textInputConfiguration: { mediaType: "text/plain" },
+        },
+      },
+    });
+    this.enqueue({
+      event: {
+        textInput: {
+          promptName: this.promptName,
+          contentName: systemContentName,
+          content: "You are a helpful assistant.",
+        },
+      },
+    });
+    this.enqueue({
+      event: {
+        contentEnd: {
+          promptName: this.promptName,
+          contentName: systemContentName,
+        },
+      },
+    });
   }
 
   private ensureAudioContent(sampleRate: number): void {
