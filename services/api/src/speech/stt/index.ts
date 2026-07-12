@@ -49,3 +49,11 @@ export function getSttProvider(): SttProvider {
 export function activeSttProviderId(): SttProviderId {
   return getSttProvider().id;
 }
+
+/**
+ * @internal Test-only: inject a provider (or null to reset) bypassing config.
+ * Lets unit tests pin the mock provider regardless of STT_PROVIDER env.
+ */
+export function setSttProviderForTests(provider: SttProvider | null): void {
+  cached = provider;
+}
